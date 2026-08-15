@@ -177,6 +177,7 @@ export class SQLiteCacheManager implements IStorageBackend, ISQLiteCacheManager 
   private autoSaveTimer: number | null = null;
   private allocationFailureCount = 0;
   private nextAutoSaveAttemptAt = 0;
+  private warnedUnreadableDbSize = false;
   private readonly transactionCoordinator: SQLiteTransactionCoordinator;
   private readonly syncStateStore: SQLiteSyncStateStore;
   private readonly persistenceService: SQLitePersistenceService;
@@ -577,6 +578,12 @@ export class SQLiteCacheManager implements IStorageBackend, ISQLiteCacheManager 
    * Returning 0 rather than a guess matters: `computeAutoSaveIntervalMs` treats
    * an unreadable size as "no basis to judge" and falls back to the floor, so a
    * failed PRAGMA can never silently widen the crash window.
+   *
+   * But falling back silently is its own trap: the floor *is* the old fixed
+   * period, so a broken size read degrades into exactly the behaviour the
+   * budget exists to replace, and looks identical from outside. Hence the warn
+   * — once per manager, since this runs before every save and would otherwise
+   * become its own noise problem.
    */
   private getDatabaseSizeBytes(): number {
     try {
@@ -584,11 +591,40 @@ export class SQLiteCacheManager implements IStorageBackend, ISQLiteCacheManager 
         this.getDbOrThrow(),
         'SELECT page_count * page_size AS bytes FROM pragma_page_count(), pragma_page_size()'
       );
+<<<<<<< HEAD
       const bytes = typeof row?.bytes === 'bigint' ? Number(row.bytes) : row?.bytes;
       return typeof bytes === 'number' && Number.isFinite(bytes) ? bytes : 0;
     } catch {
+=======
+      if (typeof bytes === 'number' && Number.isFinite(bytes) && bytes > 0) {
+        return bytes;
+      }
+      this.warnUnreadableDbSizeOnce(`unexpected value: ${typeof bytes} ${String(bytes)}`);
+      return 0;
+    } catch (error) {
+      this.warnUnreadableDbSizeOnce(error instanceof Error ? error.message : String(error));
+>>>>>>> e2e3bfb8 (fix(cache): say so when the auto-save budget cannot read the database size)
       return 0;
     }
+  }
+
+  /**
+   * Report an unreadable database size once, then stay quiet.
+   *
+   * Exposed for tests: the interesting property is that repeated failures do
+   * not repeat the warning, and that is awkward to assert through a console
+   * spy alone.
+   */
+  private warnUnreadableDbSizeOnce(reason: string): void {
+    if (this.warnedUnreadableDbSize) {
+      return;
+    }
+    this.warnedUnreadableDbSize = true;
+    console.warn(
+      '[SQLiteCacheManager] Could not read the database size, so the auto-save '
+      + 'budget is inactive and the minimum interval applies. Saves will be as '
+      + `frequent as before. Reason: ${reason}`
+    );
   }
 
   /**
