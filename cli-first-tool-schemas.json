@@ -1,6 +1,10 @@
 {
   "schemaVersion": 1,
+<<<<<<< HEAD
   "generatedAt": "2026-12-10T13:21:13.757Z",
+=======
+  "generatedAt": "2026-11-17T18:06:08.418Z",
+>>>>>>> 4db2c749 (fix(task-authority): expose query envelope object to CLI transport)
   "selector": "--help",
   "toolCount": 82,
   "agentCount": 13,
@@ -2989,19 +2993,19 @@
       "tool": "coordinationStatus",
       "description": "Query authority admission, resources, revisions and durable operation receipts without mutation.",
       "command": "task coordination-status",
-      "usage": "task coordination-status <envelope>",
+      "usage": "task coordination-status --envelope <envelope>",
       "arguments": [
         {
           "name": "envelope",
           "flag": "--envelope",
-          "type": "unknown",
+          "type": "object",
           "required": true,
-          "positional": true,
-          "description": "[REQUIRED] No description provided"
+          "positional": false,
+          "description": "[REQUIRED] No description provided (object)"
         }
       ],
       "examples": [
-        "task coordination-status \"envelope-value\""
+        "task coordination-status --envelope '{\"key\":\"value\"}'"
       ]
     },
     {
