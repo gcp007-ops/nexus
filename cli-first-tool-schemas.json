@@ -1,9 +1,16 @@
 {
   "schemaVersion": 1,
+<<<<<<< HEAD
   "generatedAt": "2026-12-10T13:21:13.757Z",
   "selector": "--help",
   "toolCount": 80,
   "agentCount": 13,
+=======
+  "generatedAt": "2026-11-17T17:43:25.009Z",
+  "selector": "--help",
+  "toolCount": 84,
+  "agentCount": 14,
+>>>>>>> 36f0f977 (fix(tasks): recuperar consumo confirmado e provar ingresso autenticado)
   "agents": {
     "baseManager": 5,
     "canvasManager": 4,
@@ -16,7 +23,7 @@
     "searchManager": 4,
     "skills": 6,
     "storageManager": 6,
-    "taskManager": 11,
+    "taskManager": 13,
     "webTools": 5
   },
   "tools": [
@@ -2962,6 +2969,46 @@
       ],
       "examples": [
         "task archive-project \"projectId-value\""
+      ]
+    },
+    {
+      "agent": "taskManager",
+      "tool": "coordinateProject",
+      "description": "Execute a conditional authority envelope with stable identity; configured authority required.",
+      "command": "task coordinate-project",
+      "usage": "task coordinate-project --envelope <envelope>",
+      "arguments": [
+        {
+          "name": "envelope",
+          "flag": "--envelope",
+          "type": "object",
+          "required": true,
+          "positional": false,
+          "description": "[REQUIRED] No description provided (object)"
+        }
+      ],
+      "examples": [
+        "task coordinate-project --envelope '{\"key\":\"value\"}'"
+      ]
+    },
+    {
+      "agent": "taskManager",
+      "tool": "coordinationStatus",
+      "description": "Query authority admission, resources, revisions and durable operation receipts without mutation.",
+      "command": "task coordination-status",
+      "usage": "task coordination-status <envelope>",
+      "arguments": [
+        {
+          "name": "envelope",
+          "flag": "--envelope",
+          "type": "unknown",
+          "required": true,
+          "positional": true,
+          "description": "[REQUIRED] No description provided"
+        }
+      ],
+      "examples": [
+        "task coordination-status \"envelope-value\""
       ]
     },
     {
