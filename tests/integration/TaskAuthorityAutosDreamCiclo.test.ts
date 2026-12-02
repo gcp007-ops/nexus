@@ -1,0 +1,199 @@
+/** Integra o Motor Dream, a autoridade Nexus real e o worker SmartWay num banco descartável. */
+import { execFileSync } from "node:child_process";
+import { generateKeyPairSync, createHash } from "node:crypto";
+import { mkdtemp, mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { fixture } from "../helpers/taskAuthorityFixture";
+import { TaskAuthorityRuntime } from "../../src/agents/taskManager/authority/TaskAuthorityRuntime";
+
+const sw = process.env.SMARTWAY_AUTOS_TEST_ROOT;
+const python = process.env.SMARTWAY_AUTOS_TEST_PYTHON;
+const dream = process.env.DREAM_AUTOS_TEST_BUNDLE;
+const script = process.env.DREAM_AUTOS_TEST_SW_FIXTURE;
+const habilitado = sw && python && dream && script ? it : it.skip;
+const escrow = { ambiente: "bancada", autoridade: "a", emissor: "host", projeto: "p" };
+const publicar = { id: "publicar", versao: 1, revisao: 1, hash: "a".repeat(64) };
+const devolver = { ...publicar, id: "publicar-retorno", hash: "d".repeat(64) };
+const destinar = { id: "destinar", versao: 1, revisao: 1, hash: "b".repeat(64) };
+const hash = (s: string) => createHash("sha256").update(s).digest("hex");
+
+interface OcorrenciaBancada {
+  chave: string;
+  hash_material: string;
+  destino: string | null;
+  estado: string;
+}
+interface EstadoSmartWay {
+  ocorrencias: OcorrenciaBancada[];
+  pedidos: Array<{ etapa: string; id_processo: string }>;
+  agendados: Array<{ chave_json: string; geracao: number }>;
+  resultado?: { status: string; detalhes: Record<string, unknown> };
+}
+
+habilitado("recupera destino após perda de projeção, drena duas páginas e retoma só a peça provada", async () => {
+  const d = require(dream!);
+  const raiz = await mkdtemp(join(tmpdir(), "autos-dream-ciclo-"));
+  const f = await fixture();
+  const autoridade = new TaskAuthorityRuntime(f.storage);
+  try {
+    const vigencia = join(raiz, "vigencia");
+    const publicacoes = join(raiz, "publicados");
+    const coleta = join(raiz, "coleta");
+    await Promise.all([vigencia, publicacoes, coleta].map(path => mkdir(path, { mode: 0o700 })));
+    await writeFile(join(vigencia, ".autos-vigencia.lock"), "");
+    await writeFile(join(coleta, "coleta.lock"), "");
+    const chaves = generateKeyPairSync("ed25519");
+    const raw = chaves.publicKey.export({ format: "der", type: "spki" }).subarray(-32);
+    await writeFile(join(raiz, "smartway.json"), JSON.stringify({
+      habilitado: true, ...escrow, publicacoes, vigencia, chaves: { prova: raw.toString("base64") },
+      limites: { ocorrencias: 20, publicacoes: 20, arquivos: 200, segundos: 2 },
+    }), { mode: 0o600 });
+    function executar<T = EstadoSmartWay>(acao: string, ...args: string[]): T {
+      const saída = execFileSync(python!, [script!, sw!, raiz, acao, ...args], {
+        encoding: "utf8", timeout: 5000, env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1" },
+      });
+      return JSON.parse(saída.trim().split("\n").at(-1)!);
+    }
+    const entrada = executar("seed");
+    expect(entrada.ocorrencias.map(item => item.estado)).toEqual(["publicado", "publicado"]);
+    const ocorrencias = entrada.ocorrencias.map(o => o.chave);
+    const grants = [
+      { ...publicar, acao: "autos_pendencia_publicar" },
+      { ...devolver, acao: "autos_pendencia_publicar" },
+      { ...destinar, acao: "autos_pendencia_destinar" },
+      { ...publicar, id: "aceitar", acao: "autos_pendencia_aceitar" },
+      { ...publicar, id: "retomar", acao: "autos_pendencia_retomar" },
+    ].map(c => ({ ...escrow, ...c, estado: "vigente", ocorrencias, vence_em: "2039-01-01T00:00:00.000Z" }));
+    await writeFile(join(vigencia, "vigencia.json"), JSON.stringify({
+      protocolo: "autos-dream-vigencia/v1", revisao: 1, concessoes: grants,
+    }), { mode: 0o600 });
+    await f.admit();
+    await f.runtime.close();
+    let porta: Parameters<NonNullable<typeof f.config.bindHost>>[0] | undefined;
+    const configuracao: typeof f.config = {
+      ...f.config, bindHost: p => { porta = p; },
+      autosDestinationValidator: async cmd => {
+        if (cmd.issuer_id !== escrow.emissor || cmd.project_id !== escrow.projeto ||
+            !entrada.ocorrencias.some(item => item.chave === cmd.occurrence_key && item.hash_material === cmd.material_hash)) return null;
+        const c = cmd.capability_ref as {id: string; version: number; revision: number; hash: string};
+        return d.adquirirVigenciaAutos(vigencia, {
+          ...escrow, ocorrencia: cmd.occurrence_key,
+          concessao: { id: c.id, versao: c.version, revisao: c.revision, hash: c.hash },
+        }, ["autos_pendencia_destinar"], python);
+      },
+    };
+    await autoridade.configure(configuracao);
+    let chamadasDestinar = 0;
+    const portaComFalha = {
+      query: (cmd: unknown) => porta!.query(cmd),
+      ensureAutosDreamDestination: async (cmd: unknown) => {
+        chamadasDestinar += 1;
+        const registrado = await porta!.ensureAutosDreamDestination(cmd);
+        if (chamadasDestinar === 1) throw Error("resposta perdida");
+        return registrado;
+      },
+    };
+    const portaAutos = d.criarAutoridadeAutos({ habilitado: true, port: portaComFalha, qualificado: async () => true });
+    const desfechos = new Map<string, Record<string, unknown>>();
+    const comandos = new Map<string, { operation_id: string }>();
+    const signatario = d.criarSignatarioAutos({
+      ambiente: escrow.ambiente, concessao: publicar, concessaoDevolucao: devolver,
+      responsavel: "Dream", proximaAcao: "Conferir manifesto",
+      qualificarDesfecho: async () => true,
+      lerDesfecho: async (ref: string) => desfechos.get(ref),
+      ler: portaAutos.reconciliar,
+      vigencia: (dados: unknown, efeito: () => Promise<void>) =>
+        d.comVigenciaAutos(vigencia, dados, ["autos_pendencia_publicar"], efeito, python),
+      escrever: (envelope: unknown) => d.publicarBancada({
+        raiz: publicacoes, keyId: "prova", privateKey: chaves.privateKey, envelope, modo: 0o640,
+      }),
+    });
+    const leitor = d.criarLeitorAutos({ python, db: join(raiz, "demanda.db"), timeoutSeconds: 3,
+      script: join(sw!, "Scripts/maintenance/listar_autos_dream_encaminhamentos.py"), maxOutputBytes: 65536 });
+    const host = d.criarHostAutos({
+      habilitado: true, qualificado: async () => true, processos: ["PRC-A"], limite: 1, maxPaginas: 1,
+      comEstado: (fn: unknown) => d.comEstadoAutos({ dir: coleta, python }, fn),
+      listar: leitor, consultar: (chave: string, processos: string[]) => leitor({ processos, limite: 1, chave }),
+      propor: async (item: { chave: string; hash_material: string }, operationId: string) => {
+        const comando = {
+          protocol: "autos-dream-destination/v1", vault_scope: "v", authority_id: "a", project_id: "p",
+          issuer_id: "host", operation_id: operationId,
+          expected_revision: (await f.repository.getState("p"))!.revision,
+          occurrence_key: item.chave, proposal_hash: hash("plano:" + item.chave), material_hash: item.hash_material,
+          capability_ref: { id: destinar.id, version: destinar.versao, revision: destinar.revisao, hash: destinar.hash },
+          destination: { type: "task", title: "Examinar " + item.chave, description: "Conferir manifesto" },
+        };
+        comandos.set(item.chave, comando);
+        return comando;
+      },
+      autoridade: portaAutos, signatario,
+    });
+    const original = f.repository.apply.bind(f.repository);
+    let perder = true;
+    jest.spyOn(f.repository, "apply").mockImplementation(async event => {
+      if (perder && event.receipt.result && "kind" in event.receipt.result &&
+          event.receipt.result.kind === "ensureAutosDreamDestination") {
+        perder = false;
+        throw Error("projeção perdida");
+      }
+      return original(event);
+    });
+    const servico = d.CATALOGO_PADRAO.find((s: { id: string }) => s.id === "dream-autos-coleta");
+    const criarMotor = () => new d.Motor({
+      catalogo: () => [{ ...servico, horarios: ["10:00", "10:05"] }],
+      settings: () => d.SETTINGS_PADRAO, estado: { historico: {}, ultimoAlerta: {} }, executor: {},
+      vaultRoot: raiz, salvar: async () => {}, log: () => {}, esperar: async () => {}, autosColeta: host,
+    });
+    const rodada1 = await criarMotor().tique(new Date(2026, 11, 2, 10, 0));
+    expect(await readdir(publicacoes)).toEqual([]);
+    expect(executar("worker").pedidos[0].etapa).toBe("preparacao_aguarda_fonte");
+    const rodada2 = await criarMotor().tique(new Date(2026, 11, 2, 10, 5));
+    expect(rodada1[0].motivo).toContain("1 vistas");
+    expect(rodada2[0].motivo).toContain("1 reconciliadas");
+    const recibos = (await readdir(publicacoes)).filter(name => name.endsWith(".json"));
+    expect(recibos).toHaveLength(2);
+    for (const nome of recibos) expect((await stat(join(publicacoes, nome))).mode & 0o777).toBe(0o640);
+    expect(await f.cache.query("SELECT id FROM tasks WHERE title LIKE 'Examinar %'")).toHaveLength(2);
+    expect(chamadasDestinar).toBe(2);
+    const encaminhados = executar("worker");
+    expect(encaminhados.ocorrencias.map(item => item.estado)).toEqual(["encaminhado", "encaminhado"]);
+    expect(encaminhados.pedidos[0].etapa).toBe("aguardando_dream");
+
+    const emitirRetorno = async (oc: OcorrenciaBancada, alvo: unknown, revisao: number) => {
+      // Na bancada o desfecho de correção nasce do manifesto gravado pela fixture.
+      const comando = comandos.get(oc.chave)!;
+      const referencia = `manifesto-bancada:${oc.chave}:${revisao}`;
+      desfechos.set(referencia, {
+        occurrence_key: oc.chave, operation_id: comando.operation_id, material_hash: oc.hash_material,
+        destination: oc.destino, revision: revisao, confirmed_at: new Date().toISOString(), alvos: [alvo],
+      });
+      await signatario.devolver(comando, revisao, referencia);
+    };
+    const alvoY = executar("manifesto", "DOC-Y", "b".repeat(64));
+    await emitirRetorno(encaminhados.ocorrencias[0], alvoY, 100);
+    expect(executar("worker").agendados).toEqual([{ chave_json: '["AUT-A","DOC-Y"]', geracao: 1 }]);
+    expect(executar("worker").agendados).toEqual([{ chave_json: '["AUT-A","DOC-Y"]', geracao: 1 }]);
+    expect(executar("status").pedidos[0].etapa).toBe("aguardando_dream");
+    expect(executar<{ atualizada: boolean }>("revogar_retomada").atualizada).toBe(true);
+    const alvoZ = executar("manifesto", "DOC-Z", "c".repeat(64));
+    await emitirRetorno(encaminhados.ocorrencias[0], alvoZ, 101);
+    expect(executar("worker").agendados).toHaveLength(1);
+    expect(await readFile(join(vigencia, "vigencia.json"), "utf8")).toContain('"estado":"revogada"');
+    expect(executar<{ atualizada: boolean }>("nova_concessao_retomada").atualizada).toBe(true);
+    expect(executar("worker").agendados).toHaveLength(2);
+    const alvoX = executar("manifesto", "DOC-X", "a".repeat(64));
+    await emitirRetorno(encaminhados.ocorrencias[1], alvoX, 102);
+    const final = executar("worker");
+    expect(final.ocorrencias.map(o => o.estado)).toEqual(["finalizado", "finalizado"]);
+    expect(final.pedidos[0].etapa).toBe("preparacao_aguarda_fonte");
+    expect(final.agendados.map(a => a.geracao)).toEqual([1, 1, 1]);
+    expect(final.pedidos.find(p => p.id_processo === "PRC-B")).toEqual(
+      entrada.pedidos.find(p => p.id_processo === "PRC-B"),
+    );
+  } finally {
+    await autoridade.close();
+    await f.cleanup();
+    await rm(raiz, { recursive: true, force: true });
+  }
+}, 30000);
