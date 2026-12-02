@@ -36,11 +36,13 @@ habilitado("recupera destino após perda de projeção, drena duas páginas e re
   const raiz = await mkdtemp(join(tmpdir(), "autos-dream-ciclo-"));
   const f = await fixture();
   const autoridade = new TaskAuthorityRuntime(f.storage);
+  let desinstalar: (() => void) | undefined;
   try {
     const vigencia = join(raiz, "vigencia");
     const publicacoes = join(raiz, "publicados");
     const coleta = join(raiz, "coleta");
-    await Promise.all([vigencia, publicacoes, coleta].map(path => mkdir(path, { mode: 0o700 })));
+    const desfechos = join(raiz, "desfechos");
+    await Promise.all([vigencia, publicacoes, coleta, desfechos].map(path => mkdir(path, { mode: 0o700 })));
     await writeFile(join(vigencia, ".autos-vigencia.lock"), "");
     await writeFile(join(coleta, "coleta.lock"), "");
     const chaves = generateKeyPairSync("ed25519");
@@ -95,13 +97,17 @@ habilitado("recupera destino após perda de projeção, drena duas páginas e re
       },
     };
     const portaAutos = d.criarAutoridadeAutos({ habilitado: true, port: portaComFalha, qualificado: async () => true });
-    const desfechos = new Map<string, Record<string, unknown>>();
+    const leitor = d.criarLeitorAutos({ python, db: join(raiz, "demanda.db"), timeoutSeconds: 3,
+      script: join(sw!, "Scripts/maintenance/listar_autos_dream_encaminhamentos.py"), maxOutputBytes: 65536 });
+    const armazem = { raiz: desfechos, uidExecutor: process.geteuid!() };
+    const fonteDesfecho = d.criarFonteDesfechoManifesto({
+      ...armazem, lerProvas: (chave: string) => leitor({ processos: ["PRC-A"], limite: 1, chave, provasManifesto: true }),
+    });
     const comandos = new Map<string, { operation_id: string }>();
     const signatario = d.criarSignatarioAutos({
       ambiente: escrow.ambiente, concessao: publicar, concessaoDevolucao: devolver,
       responsavel: "Dream", proximaAcao: "Conferir manifesto",
-      qualificarDesfecho: async () => true,
-      lerDesfecho: async (ref: string) => desfechos.get(ref),
+      fonteDesfecho,
       ler: portaAutos.reconciliar,
       vigencia: (dados: unknown, efeito: () => Promise<void>) =>
         d.comVigenciaAutos(vigencia, dados, ["autos_pendencia_publicar"], efeito, python),
@@ -109,9 +115,7 @@ habilitado("recupera destino após perda de projeção, drena duas páginas e re
         raiz: publicacoes, keyId: "prova", privateKey: chaves.privateKey, envelope, modo: 0o640,
       }),
     });
-    const leitor = d.criarLeitorAutos({ python, db: join(raiz, "demanda.db"), timeoutSeconds: 3,
-      script: join(sw!, "Scripts/maintenance/listar_autos_dream_encaminhamentos.py"), maxOutputBytes: 65536 });
-    const host = d.criarHostAutos({
+    desinstalar = await d.instalarHostAutos({
       habilitado: true, qualificado: async () => true, processos: ["PRC-A"], limite: 1, maxPaginas: 1,
       comEstado: (fn: unknown) => d.comEstadoAutos({ dir: coleta, python }, fn),
       listar: leitor, consultar: (chave: string, processos: string[]) => leitor({ processos, limite: 1, chave }),
@@ -143,7 +147,11 @@ habilitado("recupera destino após perda de projeção, drena duas páginas e re
     const criarMotor = () => new d.Motor({
       catalogo: () => [{ ...servico, horarios: ["10:00", "10:05"] }],
       settings: () => d.SETTINGS_PADRAO, estado: { historico: {}, ultimoAlerta: {} }, executor: {},
-      vaultRoot: raiz, salvar: async () => {}, log: () => {}, esperar: async () => {}, autosColeta: host,
+      vaultRoot: raiz, salvar: async () => {}, log: () => {}, esperar: async () => {}, autosColeta: { executar: (slot: string) => {
+        const host = d.obterColetaAutos();
+        if (!host) throw Error("Coleta Autos sem host qualificado");
+        return host.executar(slot);
+      } },
     });
     const rodada1 = await criarMotor().tique(new Date(2026, 11, 2, 10, 0));
     expect(await readdir(publicacoes)).toEqual([]);
@@ -161,10 +169,8 @@ habilitado("recupera destino após perda de projeção, drena duas páginas e re
     expect(encaminhados.pedidos[0].etapa).toBe("aguardando_dream");
 
     const emitirRetorno = async (oc: OcorrenciaBancada, alvo: unknown, revisao: number) => {
-      // Na bancada o desfecho de correção nasce do manifesto gravado pela fixture.
       const comando = comandos.get(oc.chave)!;
-      const referencia = `manifesto-bancada:${oc.chave}:${revisao}`;
-      desfechos.set(referencia, {
+      const referencia = await d.registrarDesfechoAutos(armazem, {
         occurrence_key: oc.chave, operation_id: comando.operation_id, material_hash: oc.hash_material,
         destination: oc.destino, revision: revisao, confirmed_at: new Date().toISOString(), alvos: [alvo],
       });
@@ -191,9 +197,59 @@ habilitado("recupera destino após perda de projeção, drena duas páginas e re
     expect(final.pedidos.find(p => p.id_processo === "PRC-B")).toEqual(
       entrada.pedidos.find(p => p.id_processo === "PRC-B"),
     );
+    desinstalar!();
+    expect(d.obterColetaAutos()).toBeNull();
+    await criarMotor().tique(new Date(2026, 11, 2, 10, 0));
+    expect(chamadasDestinar).toBe(2);
+    expect(executar("status").ocorrencias).toEqual(final.ocorrencias);
   } finally {
+    desinstalar?.();
     await autoridade.close();
     await f.cleanup();
     await rm(raiz, { recursive: true, force: true });
+  }
+}, 30000);
+
+habilitado("Dream lê a última decisão diretamente do diário de autoridade do Nexus", async () => {
+  const d = require(dream!);
+  const f = await fixture();
+  const autoridade = new TaskAuthorityRuntime(f.storage);
+  try {
+    await f.admit();
+    await f.runtime.close();
+    let porta: Parameters<NonNullable<typeof f.config.bindHost>>[0] | undefined;
+    await autoridade.configure({
+      ...f.config, bindHost: p => { porta = p; },
+      autosDestinationValidator: async cmd => cmd.issuer_id === "host" ? () => {} : null,
+    });
+    const c = {
+      protocol: "autos-dream-destination/v1",
+      vault_scope: "v", authority_id: "a", project_id: "p", issuer_id: "host",
+      occurrence_key: hash("qualificação da decisão"), operation_id: "",
+      proposal_hash: hash("parecer de bancada"), material_hash: hash("ocorrência de bancada"),
+      expected_revision: (await f.repository.getState("p"))!.revision,
+      capability_ref: { id: "local", version: 1, revision: 1, hash: hash("concessão de bancada") },
+      destination: { type: "owner_decision", title: "Decisão de bancada", description: "Parecer de bancada" },
+    };
+    c.operation_id = hash(["autos-dream/v1", "destinar", c.occurrence_key].join("\0"));
+    const dreamAuthority = d.criarAutoridadeAutos({
+      habilitado: true, port: porta, qualificado: async () => true,
+    });
+    await dreamAuthority.destinar(c);
+    await expect(dreamAuthority.lerDecisao(c)).resolves.toBeNull();
+    const decisao = await porta!.recordAutosDreamOwnerDecision({
+      protocol: "autos-dream-owner-decision/v1",
+      vault_scope: c.vault_scope, authority_id: c.authority_id, project_id: c.project_id, issuer_id: "host",
+      occurrence_key: c.occurrence_key, proposal_hash: c.proposal_hash,
+      operation_id: hash(["autos-dream/v1", "decidir", c.occurrence_key, "1"].join("\0")),
+      expected_revision: (await f.repository.getState("p"))!.revision, decision_revision: 1,
+      decision_id: "decisao-bancada-1", author_id: "titular-bancada", reason: "Aguarda revisão do escopo",
+      outcome: "deferred", initiative_project_id: null, capability_ref: c.capability_ref,
+    });
+    await expect(dreamAuthority.lerDecisao(c)).resolves.toEqual(decisao);
+    await expect(dreamAuthority.lerDecisao({ ...c, material_hash: hash("material divergente") })).rejects.toThrow();
+  } finally {
+    await autoridade.close();
+    await f.cleanup();
   }
 }, 30000);

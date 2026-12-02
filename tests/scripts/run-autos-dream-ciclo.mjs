@@ -29,10 +29,12 @@ export { Motor } from "./src/internal-modules/ciclo-agenda/motor";
 export { CATALOGO_PADRAO } from "./src/internal-modules/ciclo-agenda/catalogo";
 export { SETTINGS_PADRAO } from "./src/internal-modules/ciclo-agenda/estado";
 export { criarAutoridadeAutos } from "./src/nexus-integration/dream-autos-autoridade";
-export { criarHostAutos } from "./src/nexus-integration/dream-autos-host";
+export { instalarHostAutos } from "./src/nexus-integration/dream-autos-host";
+export { obterColetaAutos } from "./src/internal-modules/ciclo-agenda/autos-coleta-host";
 export { criarLeitorAutos } from "./src/nexus-integration/dream-autos-leitor";
 export { comEstadoAutos } from "./src/nexus-integration/dream-autos-estado";
 export { adquirirVigenciaAutos, comVigenciaAutos } from "./src/nexus-integration/dream-autos-vigencia";
+export { criarFonteDesfechoManifesto, registrarDesfechoAutos } from "./src/nexus-integration/dream-autos-desfecho";
 export { criarSignatarioAutos } from "./src/nexus-integration/dream-autos-signatario";
 export { publicarBancada } from "./src/nexus-integration/dream-autos-publicacao";
 `,
