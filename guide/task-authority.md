@@ -37,3 +37,9 @@ TMPDIR=/Volumes/Dados/qa-temp/thinkbox-dream-continuity/tmp npx jest --runInBand
 ```
 
 As primeiras execuções da implementação usaram `os.tmpdir()` sem fixar `TMPDIR`; os diretórios foram removidos nos blocos de limpeza. As execuções posteriores ao ajuste usam a raiz externa indicada. Essa limitação de proveniência não foi ocultada nem apresentada como execução em disco externo.
+
+### Internal Autos destination guard
+
+`ensureAutosDreamDestination` is a host-bound operation, unavailable through the generic command transport. It is disabled unless the authority host configures `autosDestinationValidator`. The trusted host validator must verify the exact envelope, proposal hash, destination, coordinator, issuer, and current capability; it returns `null` when denied, or an unlock function while holding the same guard used by revocation. The runtime calls the unlock function only after the coordination event has been appended and projected (including failure paths). A validator that cannot establish this ordering must deny the operation. This source contract does not provision a production capability.
+
+The operation identity is the lowercase SHA-256 of UTF-8 `autos-dream/v1\0destinar\0` followed by the occurrence key. The operation records its destination, proposal hash and capability reference in the coordination receipt and obtains it using the existing host-scoped `getOperation`. A repeated identical envelope returns the first receipt; a divergent envelope is refused. Task and owner-decision destinations create a task in the coordinator project; an existing initiative is referenced without mutation of its project. The validator must independently establish that the referenced initiative is admissible. The caller must preserve the original envelope for uncertain-outcome reconciliation.
