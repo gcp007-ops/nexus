@@ -14,6 +14,7 @@ import type { AuthorityJournalEvent, AuthorityProjectState, AuthorityReceipt, Co
 import { healProjection } from './TaskProjectionHealer';
 import { selectProjectEvents } from '../sync/legacyProjectEvents';
 import type { TaskEvent } from '../interfaces/StorageEvents';
+type CoordinationHistory = Map<string, Map<string, CoordinationCommittedEvent>>;
 const key = (issuer: string, operation: string): string => JSON.stringify([issuer, operation]);
 export interface CoordinationRepositoryOptions { app: App; sqliteCache: SQLiteCacheManager; queryCache: QueryCache; getDataPath(): string | null;
   /** Legacy JSONL events of one project, for the projection heal. Absent: a divergence is refused, never healed. */
@@ -21,7 +22,7 @@ export interface CoordinationRepositoryOptions { app: App; sqliteCache: SQLiteCa
 /** Owns canonical history validation and its rebuildable SQL projection. It
  * never invokes an executor, even for an event left open at a crash. */
 export class TaskCoordinationRepository implements ITaskCoordinationRepository {
-  private replayPromise: Promise<void> | null = null;
+  private replayPromise: Promise<CoordinationHistory> | null = null;
   /** Last refused heal per project: [revision, current hash, legacy ids] digest. */
   private readonly refusedHeals = new Map<string, string>();
   constructor(private readonly options: CoordinationRepositoryOptions) {}
@@ -98,15 +99,29 @@ export class TaskCoordinationRepository implements ITaskCoordinationRepository {
     const row = await this.options.sqliteCache.queryOne<{ resultJson: string }>('SELECT resultJson FROM task_coordination_receipts WHERE projectId=? AND issuerId=? AND operationId=?', [projectId, issuerId, operationId]);
     return row ? JSON.parse(row.resultJson) as AuthorityReceipt : null;
   }
-  replay(): Promise<void> {
-    if (this.replayPromise) return this.replayPromise;
-    this.replayPromise = this.replayAll().finally(() => { this.replayPromise = null; }); return this.replayPromise;
+  async replay(): Promise<void> {
+    await this.replayHistory();
   }
-  private async replayAll(): Promise<void> {
+  /** Return the project's canonical events from the same pass that validates
+   * and reprojects the journal. Callers still verify their readback contract. */
+  async replayProjectHistory(projectId: string, vaultScope: string, authorityId: string): Promise<ReadonlyMap<string, CoordinationCommittedEvent>> {
+    const history = (await this.replayHistory()).get(projectId);
+    if (!history) return new Map();
+    for (const event of history.values()) {
+      if (event.vaultScope !== vaultScope || event.authorityId !== authorityId) throw new Error('fence_rejected');
+    }
+    return history;
+  }
+  private replayHistory(): Promise<CoordinationHistory> {
+    if (this.replayPromise) return this.replayPromise;
+    this.replayPromise = this.replayAll().finally(() => { this.replayPromise = null; });
+    return this.replayPromise;
+  }
+  private async replayAll(): Promise<CoordinationHistory> {
     const dataPath = this.options.getDataPath();
     if (!dataPath) throw new Error('authority canonical storage unavailable');
     const journals = await readAuthorityJournals(this.options.app, dataPath);
-    const projects = new Set<string>(); const history = new Map<string, Map<string, CoordinationCommittedEvent>>();
+    const projects = new Set<string>(); const history: CoordinationHistory = new Map();
     for (const events of journals) { this.validateHistory(events); for (const event of events) if (event.type === 'project_coordination_committed') {
       projects.add(event.projectId); await this.apply(event);
       const committed = history.get(event.projectId) ?? new Map<string, CoordinationCommittedEvent>(); if (!committed.has(event.operationKey)) committed.set(event.operationKey, event); history.set(event.projectId, committed);
@@ -120,6 +135,7 @@ export class TaskCoordinationRepository implements ITaskCoordinationRepository {
       if (!healed || await projectHash(this.options.sqliteCache, project) !== state.operationalHash) throw new Error('authority operational base diverged');
       this.options.queryCache.invalidateByType('project'); this.options.queryCache.invalidateByType('task');
     }
+    return history;
   }
   /** Heals one diverged admitted project, or returns false. A refusal is
    * remembered for the same revision, current hash and legacy event ids, so a

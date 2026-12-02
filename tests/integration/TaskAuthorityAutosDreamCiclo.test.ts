@@ -1,6 +1,6 @@
 /** Integra o Motor Dream, a autoridade Nexus real e o worker SmartWay num banco descartável. */
 import { execFileSync } from "node:child_process";
-import { generateKeyPairSync, createHash } from "node:crypto";
+import { generateKeyPairSync, createHash, sign } from "node:crypto";
 import { mkdtemp, mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -17,6 +17,12 @@ const publicar = { id: "publicar", versao: 1, revisao: 1, hash: "a".repeat(64) }
 const devolver = { ...publicar, id: "publicar-retorno", hash: "d".repeat(64) };
 const destinar = { id: "destinar", versao: 1, revisao: 1, hash: "b".repeat(64) };
 const hash = (s: string) => createHash("sha256").update(s).digest("hex");
+
+function provaTitular(decisao:unknown, chave: Parameters<typeof sign>[2]) {
+  const bytes=Buffer.from(JSON.stringify(decisao),"utf8");
+  const assinatura=sign(null,Buffer.concat([Buffer.from("autos-dream-owner-decision/v1\0"),bytes]),chave);
+  return {key_id:"qa-titular",decisao_b64:bytes.toString("base64"),assinatura_b64:assinatura.toString("base64")};
+}
 
 interface OcorrenciaBancada {
   chave: string;
@@ -73,11 +79,18 @@ habilitado("recupera destino após perda de projeção, drena duas páginas e re
     await f.admit();
     await f.runtime.close();
     let porta: Parameters<NonNullable<typeof f.config.bindHost>>[0] | undefined;
+    const chavesTitular = generateKeyPairSync("ed25519");
+    const verificarDecisao = d.criarVerificadorDecisaoAutos({
+      titular:{autor:"titular-bancada",chaveId:"qa-titular",chave:chavesTitular.publicKey},
+      escopo:{vault_scope:"v",authority_id:"a",project_id:"p",issuer_id:"host"},
+    });
     const configuracao: typeof f.config = {
-      ...f.config, bindHost: p => { porta = p; },
+      ...f.config, bindHost: p => { porta = p; }, autosOwnerDecisionVerifier: verificarDecisao,
       autosDestinationValidator: async cmd => {
         if (cmd.issuer_id !== escrow.emissor || cmd.project_id !== escrow.projeto ||
-            !entrada.ocorrencias.some(item => item.chave === cmd.occurrence_key && item.hash_material === cmd.material_hash)) return null;
+            !entrada.ocorrencias.some(item => item.chave === cmd.occurrence_key &&
+              (item.hash_material === cmd.material_hash || (cmd.protocol === "autos-dream-owner-decision/v1" &&
+                cmd.author_id === "titular-bancada")))) return null;
         const c = cmd.capability_ref as {id: string; version: number; revision: number; hash: string};
         return d.adquirirVigenciaAutos(vigencia, {
           ...escrow, ocorrencia: cmd.occurrence_key,
@@ -89,6 +102,7 @@ habilitado("recupera destino após perda de projeção, drena duas páginas e re
     let chamadasDestinar = 0;
     const portaComFalha = {
       query: (cmd: unknown) => porta!.query(cmd),
+      readAutosDreamApprovedLinks: (cmd: unknown) => porta!.readAutosDreamApprovedLinks(cmd),
       ensureAutosDreamDestination: async (cmd: unknown) => {
         chamadasDestinar += 1;
         const registrado = await porta!.ensureAutosDreamDestination(cmd);
@@ -108,7 +122,7 @@ habilitado("recupera destino após perda de projeção, drena duas páginas e re
       ambiente: escrow.ambiente, concessao: publicar, concessaoDevolucao: devolver,
       responsavel: "Dream", proximaAcao: "Conferir manifesto",
       fonteDesfecho,
-      ler: portaAutos.reconciliar,
+      ler: portaAutos.reconciliar, lerVinculos: portaAutos.lerVinculos,
       vigencia: (dados: unknown, efeito: () => Promise<void>) =>
         d.comVigenciaAutos(vigencia, dados, ["autos_pendencia_publicar"], efeito, python),
       escrever: (envelope: unknown) => d.publicarBancada({
@@ -119,6 +133,7 @@ habilitado("recupera destino após perda de projeção, drena duas páginas e re
       habilitado: true, qualificado: async () => true, processos: ["PRC-A"], limite: 1, maxPaginas: 1,
       comEstado: (fn: unknown) => d.comEstadoAutos({ dir: coleta, python }, fn),
       listar: leitor, consultar: (chave: string, processos: string[]) => leitor({ processos, limite: 1, chave }),
+      lerEstadoVinculo: (chave:string, processos:string[]) => leitor({ processos, limite:1, chave, estadoVinculo:true }),
       propor: async (item: { chave: string; hash_material: string }, operationId: string) => {
         const comando = {
           protocol: "autos-dream-destination/v1", vault_scope: "v", authority_id: "a", project_id: "p",
@@ -126,7 +141,8 @@ habilitado("recupera destino após perda de projeção, drena duas páginas e re
           expected_revision: (await f.repository.getState("p"))!.revision,
           occurrence_key: item.chave, proposal_hash: hash("plano:" + item.chave), material_hash: item.hash_material,
           capability_ref: { id: destinar.id, version: destinar.versao, revision: destinar.revisao, hash: destinar.hash },
-          destination: { type: "task", title: "Examinar " + item.chave, description: "Conferir manifesto" },
+          destination: { type: item.chave === entrada.ocorrencias[0].chave ? "owner_decision" : "task",
+            title: "Examinar " + item.chave, description: "Conferir manifesto" },
         };
         comandos.set(item.chave, comando);
         return comando;
@@ -167,6 +183,41 @@ habilitado("recupera destino após perda de projeção, drena duas páginas e re
     const encaminhados = executar("worker");
     expect(encaminhados.ocorrencias.map(item => item.estado)).toEqual(["encaminhado", "encaminhado"]);
     expect(encaminhados.pedidos[0].etapa).toBe("aguardando_dream");
+    const o = encaminhados.ocorrencias[0];
+    const c = comandos.get(o.chave)! as { operation_id: string; proposal_hash: string };
+    const estadoAnterior = executar("status");
+    const historicoOriginal = executar<Array<{tipo:string;publicacao:string}>>("vinculos",o.chave);
+    expect(historicoOriginal.map(r => r.tipo)).toEqual(["recibo"]);
+    const decision = {
+      protocol:"autos-dream-owner-decision/v1", vault_scope:"v", authority_id:"a", project_id:"p",
+      issuer_id:"host", occurrence_key:o.chave, proposal_hash:c.proposal_hash,
+      operation_id:hash(["autos-dream/v1","decidir",o.chave,"1"].join("\0")),
+      expected_revision:(await f.repository.getState("p"))!.revision, decision_revision:1,
+      decision_id:"aprovar-iniciativa", author_id:"titular-bancada", reason:"Causa estrutural",
+      outcome:"approved", initiative_project_id:"q",
+      capability_ref:{id:destinar.id,version:destinar.versao,revision:destinar.revisao,hash:destinar.hash},
+    };
+    await expect(porta!.recordAutosDreamOwnerDecision(decision)).rejects.toThrow();
+    await expect(porta!.recordAutosDreamOwnerDecision(provaTitular(decision,chaves.privateKey))).rejects.toThrow();
+    await expect(porta!.recordAutosDreamOwnerDecision(provaTitular({...decision,author_id:"outro"},chavesTitular.privateKey)))
+      .rejects.toThrow();
+    expect((await f.repository.getState("p"))!.revision).toBe(decision.expected_revision);
+    await porta!.recordAutosDreamOwnerDecision(provaTitular(decision,chavesTitular.privateKey));
+    await criarMotor().tique(new Date(2026,11,2,10,0));
+    await criarMotor().tique(new Date(2026,11,2,10,5));
+    expect(executar<{ atualizada: boolean }>("revogar_aceite").atualizada).toBe(true);
+    expect(executar("worker").ocorrencias[0].destino).toBe(o.destino);
+    expect(executar("vinculos",o.chave)).toEqual(historicoOriginal);
+    expect(executar<{ atualizada: boolean }>("nova_concessao_aceite").atualizada).toBe(true);
+    const novosVinculos = executar("worker");
+    expect(novosVinculos.ocorrencias[0].destino).toBe("q");
+    expect(novosVinculos.pedidos).toEqual(estadoAnterior.pedidos);
+    expect(novosVinculos.agendados).toEqual(estadoAnterior.agendados);
+    expect(chamadasDestinar).toBe(2);
+    expect(executar<Array<{tipo:string;publicacao:string}>>("vinculos",o.chave))
+      .toEqual([historicoOriginal[0],expect.objectContaining({tipo:"vinculo"})]);
+    encaminhados.ocorrencias[0] = novosVinculos.ocorrencias[0];
+
 
     const emitirRetorno = async (oc: OcorrenciaBancada, alvo: unknown, revisao: number) => {
       const comando = comandos.get(oc.chave)!;
@@ -197,6 +248,8 @@ habilitado("recupera destino após perda de projeção, drena duas páginas e re
     expect(final.pedidos.find(p => p.id_processo === "PRC-B")).toEqual(
       entrada.pedidos.find(p => p.id_processo === "PRC-B"),
     );
+    await criarMotor().tique(new Date(2026,11,2,10,0));
+    expect(JSON.parse(await readFile(join(coleta,"estado.json"),"utf8")).decisoes[o.chave]).toBeUndefined();
     desinstalar!();
     expect(d.obterColetaAutos()).toBeNull();
     await criarMotor().tique(new Date(2026, 11, 2, 10, 0));
@@ -218,8 +271,13 @@ habilitado("Dream lê a última decisão diretamente do diário de autoridade do
     await f.admit();
     await f.runtime.close();
     let porta: Parameters<NonNullable<typeof f.config.bindHost>>[0] | undefined;
+    const chavesTitular = generateKeyPairSync("ed25519");
+    const verificarDecisao = d.criarVerificadorDecisaoAutos({
+      titular:{autor:"titular-bancada",chaveId:"qa-titular",chave:chavesTitular.publicKey},
+      escopo:{vault_scope:"v",authority_id:"a",project_id:"p",issuer_id:"host"},
+    });
     await autoridade.configure({
-      ...f.config, bindHost: p => { porta = p; },
+      ...f.config, bindHost: p => { porta = p; }, autosOwnerDecisionVerifier: verificarDecisao,
       autosDestinationValidator: async cmd => cmd.issuer_id === "host" ? () => {} : null,
     });
     const c = {
@@ -237,7 +295,7 @@ habilitado("Dream lê a última decisão diretamente do diário de autoridade do
     });
     await dreamAuthority.destinar(c);
     await expect(dreamAuthority.lerDecisao(c)).resolves.toBeNull();
-    const decisao = await porta!.recordAutosDreamOwnerDecision({
+    const decisao = await porta!.recordAutosDreamOwnerDecision(provaTitular({
       protocol: "autos-dream-owner-decision/v1",
       vault_scope: c.vault_scope, authority_id: c.authority_id, project_id: c.project_id, issuer_id: "host",
       occurrence_key: c.occurrence_key, proposal_hash: c.proposal_hash,
@@ -245,7 +303,7 @@ habilitado("Dream lê a última decisão diretamente do diário de autoridade do
       expected_revision: (await f.repository.getState("p"))!.revision, decision_revision: 1,
       decision_id: "decisao-bancada-1", author_id: "titular-bancada", reason: "Aguarda revisão do escopo",
       outcome: "deferred", initiative_project_id: null, capability_ref: c.capability_ref,
-    });
+    },chavesTitular.privateKey));
     await expect(dreamAuthority.lerDecisao(c)).resolves.toEqual(decisao);
     await expect(dreamAuthority.lerDecisao({ ...c, material_hash: hash("material divergente") })).rejects.toThrow();
   } finally {

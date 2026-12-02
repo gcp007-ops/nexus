@@ -13,12 +13,15 @@ import {TaskAuthorityClosureService,closureRecord,closureConsumptionMatches,fini
 import type {DispatchedEffectCancellation,DispatchCancellationRequest,DispatchCancellationProof} from './TaskAuthorityCancellationContracts';
 type Obj = Record<string, unknown>;
 export interface AuthorityAuthorization { resources: string[]; max_lease_ms: number }
-export interface TaskAuthorityHostPort { readAutosDreamOwnerDecision(input:unknown):Promise<unknown>; recordAutosDreamOwnerDecision(input:unknown):Promise<unknown>; ensureAutosDreamDestination(input:unknown):Promise<unknown>; releaseCommittedLease(input:CommittedLeaseRelease):Promise<unknown>; cancelDispatchedEffect(input:DispatchedEffectCancellation):Promise<unknown>; readProgressConsumption(input:{project_id:string;effect_id:string;dispatch_id:string}):Promise<TaskProgressConsumptionReadback|null>; closureCommand(envelope:unknown):Promise<unknown>;readClosure(input:{project_id:string;closure_id:string;operation_id?:string}):Promise<unknown>;readProjectSnapshot(input:{project_id:string}):Promise<TaskProjectSource>;readPriorityEvidence(input:{project_id:string;task_id:string}):Promise<TaskPriorityEvidence|null>; executeCommand(envelope:unknown):Promise<unknown>;query(envelope:unknown):Promise<unknown>;readEffectEvidence(input:{project_id:string;effect_id:string;dispatch_id:string}):Promise<TaskEffectEvidence|null>; recoverConfirmedEffect(input:ConfirmedEffectRecovery):Promise<unknown> }
+export interface TaskAuthorityHostPort { readAutosDreamApprovedLinks(input:unknown):Promise<AutosDreamApprovedLink[]>; readAutosDreamOwnerDecision(input:unknown):Promise<unknown>; recordAutosDreamOwnerDecision(input:unknown):Promise<unknown>; ensureAutosDreamDestination(input:unknown):Promise<unknown>; releaseCommittedLease(input:CommittedLeaseRelease):Promise<unknown>; cancelDispatchedEffect(input:DispatchedEffectCancellation):Promise<unknown>; readProgressConsumption(input:{project_id:string;effect_id:string;dispatch_id:string}):Promise<TaskProgressConsumptionReadback|null>; closureCommand(envelope:unknown):Promise<unknown>;readClosure(input:{project_id:string;closure_id:string;operation_id?:string}):Promise<unknown>;readProjectSnapshot(input:{project_id:string}):Promise<TaskProjectSource>;readPriorityEvidence(input:{project_id:string;task_id:string}):Promise<TaskPriorityEvidence|null>; executeCommand(envelope:unknown):Promise<unknown>;query(envelope:unknown):Promise<unknown>;readEffectEvidence(input:{project_id:string;effect_id:string;dispatch_id:string}):Promise<TaskEffectEvidence|null>; recoverConfirmedEffect(input:ConfirmedEffectRecovery):Promise<unknown> }
+export type AutosDreamApprovedLink = Obj & { previous_revision: number; previous_entity_id: string };
+
 export interface CommittedLeaseRelease {project_id:string;effect_id:string;dispatch_id:string;commit_operation_id:string;commit_operation_signature:string;operation_id:string}
 export interface ConfirmedEffectRecovery {project_id:string;effect_id:string;dispatch_id:string;operation_id:string;proof_ref:ArtifactRef;lease_ms:number}
 export interface TaskArtifactValidationContext {authority_source:TaskProjectSource}
 export interface TaskAuthorityConfiguration {
   bindHost?: (port:TaskAuthorityHostPort)=>void;
+  autosOwnerDecisionVerifier?(proof: unknown): Promise<unknown>;
   autosDestinationValidator?(input:Record<string,unknown>):Promise<null|(()=>void)>;
   transport?: TaskAuthorityServerConfiguration;
   protocol: 'task-authority-config/v1'; mode: 'authority'; vault_scope: string; authority_id: string; issuer_id: string; host_id: string;
@@ -39,6 +42,14 @@ function fail(error: AuthorityError): never { throw new Error(error); }
 function copy<T>(x: T): T { return JSON.parse(JSON.stringify(x)) as T; }
 function errorCode(error: unknown): AuthorityError { return error instanceof Error && errors.includes(error.message as AuthorityError) ? error.message as AuthorityError : 'invalid_command'; }
 function same(a: unknown, b: unknown): boolean { return canonicalJson(a) === canonicalJson(b); }
+function isAutosHash(value: unknown): value is string {
+  return typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
+}
+async function autosDreamOperationId(kind: 'destinar' | 'decidir', occurrence: string, revision?: number): Promise<string> {
+  const suffix = revision === undefined ? '' : `\0${revision}`;
+  const bytes = new TextEncoder().encode(`autos-dream/v1\0${kind}\0${occurrence}${suffix}`);
+  return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), b => b.toString(16).padStart(2, '0')).join('');
+}
 function overlaps(a: string, b: string): boolean {
   if (a === b) return true;
   const parse = (r: string): string[] | null => /^(file|folder|repository_file|repository_directory):([^:]+):(.+)$/.exec(r);
@@ -50,7 +61,7 @@ function validateConfig(value: unknown): TaskAuthorityConfiguration {
   if (!value || typeof value !== 'object' || Array.isArray(value)) fail('invalid_command');
   const c = value as Obj;
   const required = ['protocol','mode','vault_scope','authority_id','issuer_id','host_id','max_lease_ms','eligible_project_ids','selection_timeout_ms','selectionValidator','capabilityValidator','artifactValidator'];
-  if (Object.keys(c).some(key => !required.includes(key) && !['transport','bindHost','closure_timeout_ms','closureValidator','progress_timeout_ms','progressValidator','cancel_dispatched_timeout_ms','cancelDispatchedValidator','autosDestinationValidator'].includes(key)) || required.some(key => !(key in c)) || c.protocol !== 'task-authority-config/v1' || c.mode !== 'authority') fail('invalid_command');
+  if (Object.keys(c).some(key => !required.includes(key) && !['transport','bindHost','closure_timeout_ms','closureValidator','progress_timeout_ms','progressValidator','cancel_dispatched_timeout_ms','cancelDispatchedValidator','autosDestinationValidator','autosOwnerDecisionVerifier'].includes(key)) || required.some(key => !(key in c)) || c.protocol !== 'task-authority-config/v1' || c.mode !== 'authority') fail('invalid_command');
   for (const key of ['vault_scope','authority_id','issuer_id','host_id']) if (typeof c[key] !== 'string' || !(c[key]).trim()) fail('invalid_command');
   if (!Number.isSafeInteger(c.max_lease_ms) || (c.max_lease_ms as number) <= 0 || !Array.isArray(c.eligible_project_ids) || c.eligible_project_ids.some(id => typeof id !== 'string' || !id.trim()) || typeof c.capabilityValidator !== 'function' || typeof c.artifactValidator !== 'function') fail('invalid_command');
   if(c.host_id===c.issuer_id)fail('invalid_command');
@@ -58,6 +69,7 @@ function validateConfig(value: unknown): TaskAuthorityConfiguration {
   if(c.progressValidator!==undefined||c.progress_timeout_ms!==undefined)if(typeof c.progressValidator!=='function'||!Number.isSafeInteger(c.progress_timeout_ms)||(c.progress_timeout_ms as number)<=0||(c.progress_timeout_ms as number)>2147483647)fail('invalid_command');
   if(c.closureValidator!==undefined||c.closure_timeout_ms!==undefined)if(typeof c.closureValidator!=='function'||!Number.isSafeInteger(c.closure_timeout_ms)||(c.closure_timeout_ms as number)<=0||(c.closure_timeout_ms as number)>2147483647)fail('invalid_command');
   if(c.cancelDispatchedValidator!==undefined||c.cancel_dispatched_timeout_ms!==undefined)if(typeof c.cancelDispatchedValidator!=='function'||!Number.isSafeInteger(c.cancel_dispatched_timeout_ms)||(c.cancel_dispatched_timeout_ms as number)<=0||(c.cancel_dispatched_timeout_ms as number)>2147483647)fail('invalid_command');
+  if(c.autosOwnerDecisionVerifier!==undefined&&typeof c.autosOwnerDecisionVerifier!=='function')fail('invalid_command');
   if(c.autosDestinationValidator!==undefined&&typeof c.autosDestinationValidator!=='function')fail('invalid_command');
   if(c.bindHost!==undefined&&typeof c.bindHost!=='function')fail('invalid_command');
   if(c.transport!==undefined)validateServerConfiguration(c.transport);
@@ -106,7 +118,7 @@ export class TaskAuthorityRuntime {
         await journal.append({ type: 'task_authority_activated', protocol: 'task-authority-activation/v1', vaultScope: config.vault_scope, authorityId: config.authority_id, epoch, tokenHash: await authorityHash(uuid()) });
         this.epoch = epoch; this.generation++;this.config = config; this.journal = journal;
         await repo.replay(); this.healthy = true; this.suspended = false;
-        const generation=this.generation;config.bindHost?.({readAutosDreamOwnerDecision:input=>{if(generation!==this.generation)fail('unauthorized');return this.readAutosDreamOwnerDecision(input);},recordAutosDreamOwnerDecision:input=>{if(generation!==this.generation)fail('unauthorized');return this.recordAutosDreamOwnerDecision(input);},ensureAutosDreamDestination:input=>{if(generation!==this.generation)fail('unauthorized');return this.ensureAutosDreamDestination(input);},releaseCommittedLease:input=>{if(generation!==this.generation)fail('unauthorized');return this.releaseCommittedLease(input,generation);},cancelDispatchedEffect:input=>{if(generation!==this.generation)fail('unauthorized');return this.cancelDispatchedEffect(input);},readProgressConsumption:input=>{if(generation!==this.generation)fail('unauthorized');return this.readProgressConsumption(input);},closureCommand:envelope=>{if(generation!==this.generation)fail('unauthorized');return this.executeClosureCommand(envelope);},readClosure:input=>{if(generation!==this.generation)fail('unauthorized');return this.readClosure(input);},readProjectSnapshot:input=>{if(generation!==this.generation)fail('unauthorized');return this.readProjectSnapshot(input);},readPriorityEvidence:input=>this.readPriorityEvidence(input),executeCommand:envelope=>{if(generation!==this.generation)fail('unauthorized');return this.executeCommand(envelope,config.host_id);},query:envelope=>{if(generation!==this.generation)fail('unauthorized');return this.query(envelope,config.host_id);},readEffectEvidence:input=>this.readEffectEvidence(input),recoverConfirmedEffect:input=>{if(generation!==this.generation)fail('unauthorized');return this.recoverConfirmedEffect(input);}});
+        const generation=this.generation;config.bindHost?.({readAutosDreamApprovedLinks:input=>{if(generation!==this.generation)fail('unauthorized');return this.readAutosDreamApprovedLinks(input);},readAutosDreamOwnerDecision:input=>{if(generation!==this.generation)fail('unauthorized');return this.readAutosDreamOwnerDecision(input);},recordAutosDreamOwnerDecision:input=>{if(generation!==this.generation)fail('unauthorized');return this.recordAutosDreamOwnerDecision(input);},ensureAutosDreamDestination:input=>{if(generation!==this.generation)fail('unauthorized');return this.ensureAutosDreamDestination(input);},releaseCommittedLease:input=>{if(generation!==this.generation)fail('unauthorized');return this.releaseCommittedLease(input,generation);},cancelDispatchedEffect:input=>{if(generation!==this.generation)fail('unauthorized');return this.cancelDispatchedEffect(input);},readProgressConsumption:input=>{if(generation!==this.generation)fail('unauthorized');return this.readProgressConsumption(input);},closureCommand:envelope=>{if(generation!==this.generation)fail('unauthorized');return this.executeClosureCommand(envelope);},readClosure:input=>{if(generation!==this.generation)fail('unauthorized');return this.readClosure(input);},readProjectSnapshot:input=>{if(generation!==this.generation)fail('unauthorized');return this.readProjectSnapshot(input);},readPriorityEvidence:input=>this.readPriorityEvidence(input),executeCommand:envelope=>{if(generation!==this.generation)fail('unauthorized');return this.executeCommand(envelope,config.host_id);},query:envelope=>{if(generation!==this.generation)fail('unauthorized');return this.queryAuthority(envelope,config.host_id,true);},readEffectEvidence:input=>this.readEffectEvidence(input),recoverConfirmedEffect:input=>{if(generation!==this.generation)fail('unauthorized');return this.recoverConfirmedEffect(input);}});
         if(config.transport){const server=new TaskAuthorityHttpsServer(validateServerConfiguration(config.transport),repo.secretStore(),this);await server.start();this.server=server;}
       } catch (error) { this.suspended=true;this.healthy=false;this.journal = journal; throw error; }
     });
@@ -141,10 +153,16 @@ export class TaskAuthorityRuntime {
     return c;
   }
   async query(value: unknown, authenticatedIssuer?: string): Promise<unknown> {
+    return this.queryAuthority(value, authenticatedIssuer, false);
+  }
+  private async queryAuthority(value: unknown, authenticatedIssuer: string | undefined, includePrivateAutosReceipts: boolean): Promise<unknown> {
     const e = normalizeQuery(value);if(this.client)return this.client.query(e); const c = this.scope(e, true, authenticatedIssuer);
     return this.serializeCurrent(c, async () => {
       await this.repository().replay(); const state = await this.scopedState(e.project_id as string,c);
-      if (e.type === 'getOperation') { const receipt = await this.scopedReceipt(e.project_id as string,e.issuer_id as string,e.operation_id as string,c); const result = receipt?.result ?? null; return { state: receipt?.error ? 'rejected' : result ? result.status === 'admitted' || result.status === 'acquired' || result.status === 'renewed' || result.status === 'released' ? 'committed' : result.status === 'confirmed' ? 'confirmed' : result.status === 'started' ? 'started' : result.status === 'dispatched' ? 'dispatched' : result.status : 'not_found', revision: state?.revision ?? 0, result, error: receipt?.error ?? null }; }
+      if (e.type === 'getOperation') {
+        const stored = await this.scopedReceipt(e.project_id as string, e.issuer_id as string, e.operation_id as string, c);
+        const receipt = !includePrivateAutosReceipts && (stored?.result as Obj | null)?.kind === 'recordAutosDreamOwnerDecision' ? null : stored;
+        const result = receipt?.result ?? null; return { state: receipt?.error ? 'rejected' : result ? result.status === 'admitted' || result.status === 'acquired' || result.status === 'renewed' || result.status === 'released' ? 'committed' : result.status === 'confirmed' ? 'confirmed' : result.status === 'started' ? 'started' : result.status === 'dispatched' ? 'dispatched' : result.status : 'not_found', revision: state?.revision ?? 0, result, error: receipt?.error ?? null }; }
       const resources = state ? this.resourceView(state) : [];
       return { admitted: state?.admitted ?? false, revision: state?.revision ?? 0, epoch: this.epoch, resources };
     });
@@ -215,40 +233,186 @@ export class TaskAuthorityRuntime {
       catch{this.healthy=false;this.suspended=true;fail('authority_unavailable');}
     }
   }
-  private async readAutosDreamOwnerDecision(value:unknown):Promise<unknown>{
-    if(!value||typeof value!=='object'||Array.isArray(value))fail('invalid_command');
-    const e=copy(value) as Obj, fields=['vault_scope','authority_id','project_id','issuer_id','occurrence_key','operation_id','proposal_hash','material_hash'];
-    if(Object.keys(e).sort().join(',')!==fields.sort().join(',')||['vault_scope','authority_id','project_id','issuer_id'].some(k=>typeof e[k]!=='string'||!String(e[k]).trim())||['occurrence_key','operation_id','proposal_hash','material_hash'].some(k=>typeof e[k]!=='string'||!/^[a-f0-9]{64}$/.test(String(e[k]))))fail('invalid_command');
-    const c=this.config;if(!c||!this.healthy||!this.journal||this.client)fail('authority_unavailable');
-    if(e.vault_scope!==c.vault_scope||e.authority_id!==c.authority_id)fail('unauthorized');
-    return this.serializeCurrent(c,async()=>{if(this.suspended)fail('authority_unavailable');await this.journal!.assertActive();await this.repository().replay();
-      const project=String(e.project_id),state=await this.scopedState(project,c);if(!state?.admitted)fail('protocol_incompatible');
-      const record=state.autosDestinations?.[String(e.occurrence_key)],origin=await this.scopedReceipt(project,String(e.issuer_id),String(e.operation_id),c),base=origin?.result as Obj|undefined;
-      if(!record||record.operation_id!==e.operation_id||record.proposal_hash!==e.proposal_hash||record.material_hash!==e.material_hash||origin?.error||!base||base.status!=='committed'||base.kind!=='ensureAutosDreamDestination'||base.vault_scope!==e.vault_scope||base.authority_id!==e.authority_id||base.project_id!==e.project_id||base.issuer_id!==e.issuer_id||base.operation_id!==e.operation_id||base.occurrence_key!==e.occurrence_key||base.proposal_hash!==e.proposal_hash||base.material_hash!==e.material_hash)fail('fence_rejected');
-      if(!record.decision_revision)return null;
-      const history=record.history??[],entry=history[history.length-1];if(!entry||entry.decision_revision!==record.decision_revision)fail('fence_rejected');
-      const bytes=new TextEncoder().encode(`autos-dream/v1\0decidir\0${String(e.occurrence_key)}\0${record.decision_revision}`),operation=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('');
-      const receipt=await this.scopedReceipt(project,c.host_id,operation,c),result=receipt?.result as Obj|undefined;
-      if(!receipt||receipt.error||!result||result.status!=='committed'||result.kind!=='recordAutosDreamOwnerDecision'||result.vault_scope!==e.vault_scope||result.authority_id!==e.authority_id||result.project_id!==e.project_id||result.issuer_id!==c.host_id||result.operation_id!==operation||result.occurrence_key!==e.occurrence_key||result.proposal_hash!==e.proposal_hash||result.material_hash!==e.material_hash||result.decision_revision!==record.decision_revision||result.entity_id!==record.entity_id||receipt.revision!==result.revision||!Number.isSafeInteger(result.revision)||result.revision>state.revision||['decision_id','author_id','reason','outcome','decided_at','capability_ref'].some(k=>!same(result[k],entry[k])))fail('fence_rejected');
-      return copy(result);
+  private async readAutosDreamOwnerDecision(value: unknown): Promise<unknown> {
+    return (await this.readAutosDreamDecisionHistory(value, false)).latest;
+  }
+
+  private async readAutosDreamApprovedLinks(value: unknown): Promise<AutosDreamApprovedLink[]> {
+    return (await this.readAutosDreamDecisionHistory(value, true)).approved;
+  }
+
+  private async readAutosDreamDecisionHistory(value: unknown, requireSignedApprovals: boolean): Promise<{ latest: Obj | null; approved: AutosDreamApprovedLink[] }> {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) fail('invalid_command');
+    const e = copy(value) as Obj;
+    const fields = ['vault_scope', 'authority_id', 'project_id', 'issuer_id', 'occurrence_key', 'operation_id', 'proposal_hash', 'material_hash'];
+    if (Object.keys(e).sort().join(',') !== fields.sort().join(',') ||
+        ['vault_scope', 'authority_id', 'project_id', 'issuer_id'].some(k => typeof e[k] !== 'string' || !String(e[k]).trim()) ||
+        ['occurrence_key', 'operation_id', 'proposal_hash', 'material_hash'].some(k => !isAutosHash(e[k]))) fail('invalid_command');
+
+    const c = this.config;
+    if (!c || !this.healthy || !this.journal || this.client) fail('authority_unavailable');
+    if (e.vault_scope !== c.vault_scope || e.authority_id !== c.authority_id) fail('unauthorized');
+    return this.serializeCurrent(c, async () => {
+      if (this.suspended) fail('authority_unavailable');
+      await this.journal!.assertActive();
+      const project = String(e.project_id);
+      const occurrence = String(e.occurrence_key);
+      const operations = await this.repository().replayProjectHistory(project, c.vault_scope, c.authority_id);
+      const state = await this.scopedState(project, c);
+      if (!state?.admitted) fail('protocol_incompatible');
+
+      const final = [...operations.values()].pop();
+      if (!final || !same(final.state, state)) fail('fence_rejected');
+
+      const readCommitted = async (operation: string, kind: string) => {
+        const key = JSON.stringify([c.host_id, operation]);
+        const event = operations.get(key);
+        const receipt = await this.scopedReceipt(project, c.host_id, operation, c);
+        const result = receipt?.result as Obj | undefined;
+        if (!event || !receipt || receipt.error !== null || !result ||
+            event.operationKey !== key || event.issuerId !== c.host_id || event.operationId !== operation ||
+            !isAutosHash(event.signature) || receipt.signature !== event.signature || !same(event.receipt, receipt) ||
+            !Number.isSafeInteger(event.revision) || event.revision !== event.previousRevision + 1 ||
+            event.revision > state.revision || result.revision !== event.revision || result.revision !== receipt.revision ||
+            result.status !== 'committed' || result.kind !== kind || result.issuer_id !== c.host_id || result.operation_id !== operation ||
+            ['vault_scope', 'authority_id', 'project_id', 'occurrence_key', 'proposal_hash', 'material_hash'].some(k => result[k] !== e[k]) ||
+            typeof result.entity_id !== 'string' || !result.entity_id.trim()) fail('fence_rejected');
+        return { event, result };
+      };
+
+      const operation = await autosDreamOperationId('destinar', occurrence);
+      const record = state.autosDestinations?.[occurrence];
+      if (e.issuer_id !== c.host_id || e.operation_id !== operation || !record) fail('fence_rejected');
+      const origin = await readCommitted(operation, 'ensureAutosDreamDestination');
+      const baseRecord = origin.event.state.autosDestinations?.[occurrence];
+      const base = origin.result;
+      if (!baseRecord || !['task', 'owner_decision', 'existing_initiative'].includes(String(base.destination_type)) ||
+          ['entity_id', 'destination_type', 'operation_id', 'proposal_hash', 'material_hash', 'committed_at', 'capability_ref'].some(k => !same((baseRecord as Obj)[k], base[k])) ||
+          baseRecord.decision_revision !== undefined || baseRecord.history !== undefined) fail('fence_rejected');
+
+      const approved: AutosDreamApprovedLink[] = [];
+      const decisionRevision = record.decision_revision ?? 0;
+      if (!Number.isSafeInteger(decisionRevision) || decisionRevision < 0) fail('fence_rejected');
+      if (!decisionRevision) {
+        if (!same(record, baseRecord)) fail('fence_rejected');
+        return { latest: null, approved };
+      }
+      const history = record.history;
+      if (base.destination_type !== 'owner_decision' || !Array.isArray(history) || history.length !== decisionRevision + 1 ||
+          !same(history[0], { entity_id: base.entity_id, destination_type: base.destination_type, operation_id: operation })) fail('fence_rejected');
+
+      let latest: Obj | null = null;
+      let lastRevision = origin.event.revision;
+      let previousRevision = lastRevision;
+      let previousEntity = baseRecord.entity_id;
+      let destinationType = baseRecord.destination_type;
+      const provenHistory = [history[0]];
+      for (let revision = 1; revision <= decisionRevision; revision++) {
+        const entry = history[revision];
+        const decisionOperation = await autosDreamOperationId('decidir', occurrence, revision);
+        const { event, result } = await readCommitted(decisionOperation, 'recordAutosDreamOwnerDecision');
+        if (event.revision <= lastRevision || !entry || entry.decision_revision !== revision || result.decision_revision !== revision ||
+            !['approved', 'rejected', 'deferred'].includes(String(entry.outcome)) ||
+            ['entity_id', 'decision_id', 'author_id', 'reason', 'outcome', 'decided_at', 'capability_ref'].some(k => !same(result[k], entry[k]))) fail('fence_rejected');
+
+        const initiative = entry.outcome === 'approved' ? result.entity_id as string : null;
+        const signature = await authorityHash({
+          protocol: 'autos-dream-owner-decision/v1', vault_scope: c.vault_scope, authority_id: c.authority_id,
+          project_id: project, issuer_id: c.host_id, operation_id: decisionOperation, expected_revision: event.previousRevision,
+          occurrence_key: occurrence, proposal_hash: e.proposal_hash, decision_revision: revision,
+          decision_id: entry.decision_id, author_id: entry.author_id, reason: entry.reason, outcome: entry.outcome,
+          initiative_project_id: initiative, capability_ref: entry.capability_ref,
+        });
+        if (signature !== event.signature || (initiative === null && result.entity_id !== previousEntity)) fail('fence_rejected');
+
+        if (initiative !== null) {
+          if (requireSignedApprovals && !isAutosHash(entry.owner_proof_hash)) fail('fence_rejected');
+          approved.push({ ...result, previous_revision: previousRevision, previous_entity_id: previousEntity });
+          previousRevision = event.revision;
+          previousEntity = initiative;
+          destinationType = 'existing_initiative';
+        }
+        if (entry.destination_type !== destinationType) fail('fence_rejected');
+        provenHistory.push(entry);
+        const expected = { ...baseRecord, entity_id: previousEntity, destination_type: destinationType, decision_revision: revision, history: provenHistory };
+        if (!same(event.state.autosDestinations?.[occurrence], expected)) fail('fence_rejected');
+        latest = result;
+        lastRevision = event.revision;
+      }
+      if (!same(record, { ...baseRecord, entity_id: previousEntity, destination_type: destinationType, decision_revision: decisionRevision, history: provenHistory })) fail('fence_rejected');
+      return copy({ latest, approved });
     });
   }
-  private async recordAutosDreamOwnerDecision(value:unknown):Promise<unknown>{
-    if(!value||typeof value!=='object'||Array.isArray(value))fail('invalid_command');const e=copy(value) as Obj;
+  private async recordAutosDreamOwnerDecision(value: unknown): Promise<unknown> {
+    const config = this.config;
+    const generation = this.generation;
+    if (!config || !this.healthy || this.client) fail('authority_unavailable');
+    if (!config.autosOwnerDecisionVerifier) fail('protocol_incompatible');
+    if (!value || typeof value !== 'object' || Array.isArray(value)) fail('unauthorized');
+    const proof = value as Obj;
+    const proofFields = ['assinatura_b64', 'decisao_b64', 'key_id'];
+    if (Object.keys(proof).sort().join(',') !== proofFields.join(',') ||
+        proofFields.some(field => typeof proof[field] !== 'string' || !String(proof[field]).trim())) fail('unauthorized');
+    const submittedProof = copy(proof);
+    let verified: unknown;
+    try { verified = await config.autosOwnerDecisionVerifier(copy(submittedProof)); } catch { fail('unauthorized'); }
+    if (!verified || typeof verified !== 'object' || Array.isArray(verified)) fail('unauthorized');
+    const e = copy(verified) as Obj;
+    const ownerProofHash = await authorityHash(submittedProof);
     const fields=['protocol','vault_scope','authority_id','project_id','issuer_id','operation_id','expected_revision','occurrence_key','proposal_hash','decision_revision','decision_id','author_id','reason','outcome','initiative_project_id','capability_ref'];
     if(Object.keys(e).sort().join(',')!==fields.sort().join(',')||e.protocol!=='autos-dream-owner-decision/v1'||['vault_scope','authority_id','project_id','issuer_id','decision_id','author_id','reason'].some(k=>typeof e[k]!=='string'||!String(e[k]).trim())||['occurrence_key','proposal_hash','operation_id'].some(k=>typeof e[k]!=='string'||!/^[a-f0-9]{64}$/.test(String(e[k])))||!Number.isSafeInteger(e.expected_revision)||(e.expected_revision as number)<0||!Number.isSafeInteger(e.decision_revision)||(e.decision_revision as number)<1||!['approved','rejected','deferred'].includes(String(e.outcome)))fail('invalid_command');
     if(e.outcome==='approved'?(typeof e.initiative_project_id!=='string'||!e.initiative_project_id.trim()):e.initiative_project_id!==null)fail('invalid_command');
     const cap=e.capability_ref as Obj;if(!cap||typeof cap!=='object'||Array.isArray(cap)||Object.keys(cap).sort().join(',')!=='hash,id,revision,version'||typeof cap.id!=='string'||!cap.id||!Number.isSafeInteger(cap.version)||(cap.version as number)<1||!Number.isSafeInteger(cap.revision)||(cap.revision as number)<1||typeof cap.hash!=='string'||!/^[a-f0-9]{64}$/.test(cap.hash))fail('invalid_command');
-    const bytes=new TextEncoder().encode(`autos-dream/v1\0decidir\0${String(e.occurrence_key)}\0${String(e.decision_revision)}`);const id=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('');if(e.operation_id!==id)fail('invalid_command');
-    const c=this.scope(e,false,this.config?.host_id);if(!c.autosDestinationValidator)fail('protocol_incompatible');
+    if (e.operation_id !== await autosDreamOperationId('decidir', String(e.occurrence_key), Number(e.decision_revision))) fail('invalid_command');
+    if (config !== this.config || generation !== this.generation) fail('unauthorized');
+    const c=this.scope(e,false,config.host_id);if(!c.autosDestinationValidator)fail('protocol_incompatible');
     return this.serializeCurrent(c,async()=>{if(this.suspended)fail('authority_unavailable');const repo=this.repository();await this.journal!.assertActive();await repo.replay();const project=String(e.project_id),operation=String(e.operation_id),signature=await authorityHash(e);const old=await this.scopedReceipt(project,c.host_id,operation,c);if(old){if(old.signature!==signature)fail('operation_signature_conflict');if(old.error)fail(old.error);return old.result;}
-      const previous=await this.scopedState(project,c);if(!previous?.admitted)fail('protocol_incompatible');let state=copy(previous),result:CommandResult|null=null,error:AuthorityError|null=null;let release:(()=>void)|null=null;let eventTime=Date.now();
-      try{if(e.expected_revision!==state.revision)fail('revision_conflict');const record=state.autosDestinations?.[String(e.occurrence_key)];if(!record||record.proposal_hash!==e.proposal_hash||(record.destination_type!=='owner_decision'&&!record.decision_revision)||e.decision_revision!==(record.decision_revision??0)+1)fail('fence_rejected');
-        try{release=await c.autosDestinationValidator!(copy(e));}catch{/* fail closed */}if(typeof release!=='function')fail('capability_revoked');if(await repo.currentHash(project)!==previous.operationalHash)fail('fence_rejected');if(e.outcome==='approved')await repo.requireActiveProject(String(e.initiative_project_id));
-        eventTime=Date.now();const when=new Date(eventTime).toISOString();const entity=e.outcome==='approved'?String(e.initiative_project_id):record.entity_id;const entry={entity_id:entity,destination_type:e.outcome==='approved'?'existing_initiative':record.destination_type,decision_id:e.decision_id,decision_revision:e.decision_revision,author_id:e.author_id,reason:e.reason,outcome:e.outcome,decided_at:when,capability_ref:copy(cap)};const history=record.history??[{entity_id:record.entity_id,destination_type:record.destination_type,operation_id:record.operation_id}];state.autosDestinations={...state.autosDestinations,[String(e.occurrence_key)]:{...record,entity_id:entity,destination_type:String(entry.destination_type),decision_revision:Number(e.decision_revision),history:[...history,entry]}};state.revision++;
-        result={vault_scope:c.vault_scope,authority_id:c.authority_id,project_id:project,issuer_id:c.host_id,operation_id:operation,revision:state.revision,status:'committed',kind:'recordAutosDreamOwnerDecision',entity_id:entity,occurrence_key:String(e.occurrence_key),proposal_hash:String(e.proposal_hash),material_hash:record.material_hash,decision_id:String(e.decision_id),decision_revision:Number(e.decision_revision),author_id:String(e.author_id),reason:String(e.reason),outcome:String(e.outcome),decided_at:when,capability_ref:copy(cap)} as CommandResult;
-      }catch(caught){error=errorCode(caught);state=copy(previous);}
-      const receipt:AuthorityReceipt={signature,revision:state.revision,result,error};const event:CoordinationCommittedEvent={id:uuid(),deviceId:'task-authority',timestamp:eventTime,type:'project_coordination_committed',protocol:'task-coordination-event/v1',vaultScope:c.vault_scope,authorityId:c.authority_id,projectId:project,previousRevision:previous.revision,revision:state.revision,operationKey:JSON.stringify([c.host_id,operation]),signature,issuerId:c.host_id,operationId:operation,state,receipt,delta:[]};try{await this.appendAutosEvent(event,c);}finally{release?.();}if(error)fail(error);return result;
+      const previous = await this.scopedState(project, c);
+      if (!previous?.admitted) fail('protocol_incompatible');
+      const state = copy(previous);
+      let release: (() => void) | null = null;
+      try {
+        if (e.expected_revision !== previous.revision) fail('revision_conflict');
+        const record = previous.autosDestinations?.[String(e.occurrence_key)];
+        if (!record || record.proposal_hash !== e.proposal_hash ||
+            (record.destination_type !== 'owner_decision' && !record.decision_revision) ||
+            e.decision_revision !== (record.decision_revision ?? 0) + 1) fail('fence_rejected');
+        try { release = await c.autosDestinationValidator!(copy(e)); } catch { /* fail closed */ }
+        if (typeof release !== 'function') fail('capability_revoked');
+        if (await repo.currentHash(project) !== previous.operationalHash) fail('fence_rejected');
+        if (e.outcome === 'approved') await repo.requireActiveProject(String(e.initiative_project_id));
+
+        const eventTime = Date.now();
+        const when = new Date(eventTime).toISOString();
+        const entity = e.outcome === 'approved' ? String(e.initiative_project_id) : record.entity_id;
+        const destinationType = e.outcome === 'approved' ? 'existing_initiative' : record.destination_type;
+        const entry = { entity_id: entity, destination_type: destinationType, decision_id: e.decision_id,
+          decision_revision: e.decision_revision, author_id: e.author_id, reason: e.reason, outcome: e.outcome,
+          decided_at: when, capability_ref: copy(cap), owner_proof_hash: ownerProofHash };
+        const history = record.history ?? [{ entity_id: record.entity_id, destination_type: record.destination_type, operation_id: record.operation_id }];
+        state.autosDestinations = { ...state.autosDestinations, [String(e.occurrence_key)]: {
+          ...record, entity_id: entity, destination_type: destinationType, decision_revision: Number(e.decision_revision), history: [...history, entry],
+        } };
+        state.revision++;
+        const result = { vault_scope: c.vault_scope, authority_id: c.authority_id, project_id: project, issuer_id: c.host_id,
+          operation_id: operation, revision: state.revision, status: 'committed', kind: 'recordAutosDreamOwnerDecision',
+          entity_id: entity, occurrence_key: String(e.occurrence_key), proposal_hash: String(e.proposal_hash), material_hash: record.material_hash,
+          decision_id: String(e.decision_id), decision_revision: Number(e.decision_revision), author_id: String(e.author_id),
+          reason: String(e.reason), outcome: String(e.outcome), decided_at: when, capability_ref: copy(cap) } as CommandResult;
+        const receipt: AuthorityReceipt = { signature, revision: state.revision, result, error: null };
+        const event: CoordinationCommittedEvent = { id: uuid(), deviceId: 'task-authority', timestamp: eventTime,
+          type: 'project_coordination_committed', protocol: 'task-coordination-event/v1', vaultScope: c.vault_scope,
+          authorityId: c.authority_id, projectId: project, previousRevision: previous.revision, revision: state.revision,
+          operationKey: JSON.stringify([c.host_id, operation]), signature, issuerId: c.host_id, operationId: operation, state, receipt, delta: [] };
+        await this.appendAutosEvent(event, c);
+        return result;
+      } catch (caught) {
+        // The deterministic operation belongs to a decision that reached append.
+        // A refused precondition can be corrected without occupying that key.
+        fail(errorCode(caught));
+      } finally {
+        release?.();
+      }
     });
   }
   private async ensureAutosDreamDestination(value:unknown):Promise<unknown>{
@@ -260,7 +424,7 @@ export class TaskAuthorityRuntime {
     if(!destination||typeof destination!=='object'||Array.isArray(destination))fail('invalid_command');
     if(destination.type==='existing_initiative'){if(Object.keys(destination).sort().join(',')!=='project_id,type'||typeof destination.project_id!=='string'||!destination.project_id.trim())fail('invalid_command');}
     else if(['task','owner_decision'].includes(String(destination.type))){if(Object.keys(destination).sort().join(',')!=='description,title,type'||typeof destination.title!=='string'||!destination.title.trim()||typeof destination.description!=='string'||!destination.description.trim())fail('invalid_command');}else fail('invalid_command');
-    const bytes=new TextEncoder().encode(`autos-dream/v1\0destinar\0${String(e.occurrence_key)}`);const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('');if(e.operation_id!==hash)fail('invalid_command');
+    if (e.operation_id !== await autosDreamOperationId('destinar', String(e.occurrence_key))) fail('invalid_command');
     const c=this.scope(e,false,this.config?.host_id);if(!c.autosDestinationValidator)fail('protocol_incompatible');
     return this.serializeCurrent(c,async()=>{
       if(this.suspended)fail('authority_unavailable');const repo=this.repository();await this.journal!.assertActive();await repo.replay();

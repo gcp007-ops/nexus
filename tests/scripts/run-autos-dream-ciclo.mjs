@@ -35,6 +35,7 @@ export { criarLeitorAutos } from "./src/nexus-integration/dream-autos-leitor";
 export { comEstadoAutos } from "./src/nexus-integration/dream-autos-estado";
 export { adquirirVigenciaAutos, comVigenciaAutos } from "./src/nexus-integration/dream-autos-vigencia";
 export { criarFonteDesfechoManifesto, registrarDesfechoAutos } from "./src/nexus-integration/dream-autos-desfecho";
+export { criarVerificadorDecisaoAutos } from "./src/nexus-integration/dream-autos-decisao-entrada";
 export { criarSignatarioAutos } from "./src/nexus-integration/dream-autos-signatario";
 export { publicarBancada } from "./src/nexus-integration/dream-autos-publicacao";
 `,

@@ -61,6 +61,7 @@ def seed():
             db.execute("UPDATE autos_pdf_md_excluidos SET source_sha256=? WHERE source_key=?", (sha * 64, f"sp:rlp:SP-{doc}"))
         db.execute("ALTER TABLE autos_pdf_md_manifest ADD COLUMN confirmed_source_sha256 TEXT")
         db.executescript((raiz_sw / "Scripts/migracoes/2026_12_02_autos_dream_encaminhamentos.sql").read_text())
+        db.executescript((raiz_sw / "Scripts/migracoes/2026_12_02_autos_dream_vinculos.sql").read_text())
         db.executescript("""
             CREATE TABLE autos_esteira_agenda_inbox(
                 tabela TEXT, chave_json TEXT, origem TEXT, atualizado_em TEXT,
@@ -91,21 +92,27 @@ else:
             prova = hashlib.sha256(json.dumps([fonte, sha, sha, md, snapshot], separators=(",", ":")).encode()).hexdigest()
             print(json.dumps({"documento": doc, "versao": sha, "evidencia_ref": f"manifesto:{fonte}",
                               "evidencia_sha256": prova, "resultado": "corrigido"}))
-        elif acao in ("revogar_retomada", "nova_concessao_retomada"):
+        elif acao in ("revogar_retomada", "nova_concessao_retomada",
+                      "revogar_aceite", "nova_concessao_aceite"):
             from autos_dream_vigencia import atualizar_vigencia
             raiz = ambiente / "vigencia"
             registro = json.loads((raiz / "vigencia.json").read_text())
             revisao = registro["revisao"]
             registro["revisao"] += 1
-            retomada = next(c for c in registro["concessoes"]
-                            if c["acao"] == "autos_pendencia_retomar")
-            if acao == "revogar_retomada":
-                retomada["revisao"] += 1
-                retomada["estado"] = "revogada"
+            efeito = "aceitar" if acao.endswith("_aceite") else "retomar"
+            concessao = next(c for c in registro["concessoes"] if c["acao"] == f"autos_pendencia_{efeito}")
+            if acao.startswith("revogar_"):
+                concessao["revisao"] += 1
+                concessao["estado"] = "revogada"
             else:
                 registro["concessoes"].append({
-                    **retomada, "id": "retomar-nova", "estado": "vigente", "hash": "f" * 64,
+                    **concessao, "id": f"{efeito}-nova", "estado": "vigente", "hash": "f" * 64,
                 })
             print(json.dumps({"atualizada": atualizar_vigencia(raiz, revisao, registro)}))
+        elif acao == "vinculos":
+            print(json.dumps([dict(r) for r in con.execute(
+                "SELECT revisao,tipo,operacao,publicacao FROM autos_dream_confirmacoes WHERE chave=? ORDER BY revisao",
+                (sys.argv[4],)
+            )], default=lambda blob: blob.decode("utf-8")))
         elif acao == "status":
             print(json.dumps(status(con)))
