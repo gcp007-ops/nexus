@@ -205,6 +205,16 @@ export class TaskAuthorityRuntime {
     const c=this.config;if(!c||this.client)fail('authority_unavailable');
     return this.serializeCurrent(c,async()=>{await this.repository().replay();const state=await this.scopedState(input.project_id,c);if(!state?.admitted)fail('protocol_incompatible');return copy({protocol:'task-closure-state/v1',vault_scope:c.vault_scope,authority_id:c.authority_id,project_id:input.project_id,closure_id:input.closure_id,revision:state.revision,epoch:this.epoch,closure:closureRecord(state,input.closure_id),effects:Object.values(state.effects).filter(effect=>effect.subject?.closure_id===input.closure_id),operation:input.operation_id?await this.scopedReceipt(input.project_id,c.host_id,input.operation_id,c):null});});
   }
+  /** Autos only: never retry an uncertain append. After a confirmed append,
+   * reproject once under the same authority serializer and host guard. */
+  private async appendAutosEvent(event:CoordinationCommittedEvent,c:TaskAuthorityConfiguration):Promise<void>{
+    const repo=this.repository();
+    try{await this.journal!.append(event);}catch{this.healthy=false;this.suspended=true;fail('authority_unavailable');}
+    try{await repo.apply(event);}catch{
+      try{await repo.replay();const recovered=await this.scopedReceipt(event.projectId,event.issuerId,event.operationId,c);if(!recovered||recovered.signature!==event.signature||!same(recovered,event.receipt))throw Error('receipt mismatch');}
+      catch{this.healthy=false;this.suspended=true;fail('authority_unavailable');}
+    }
+  }
   private async recordAutosDreamOwnerDecision(value:unknown):Promise<unknown>{
     if(!value||typeof value!=='object'||Array.isArray(value))fail('invalid_command');const e=copy(value) as Obj;
     const fields=['protocol','vault_scope','authority_id','project_id','issuer_id','operation_id','expected_revision','occurrence_key','proposal_hash','decision_revision','decision_id','author_id','reason','outcome','initiative_project_id','capability_ref'];
@@ -220,7 +230,7 @@ export class TaskAuthorityRuntime {
         eventTime=Date.now();const when=new Date(eventTime).toISOString();const entity=e.outcome==='approved'?String(e.initiative_project_id):record.entity_id;const entry={entity_id:entity,destination_type:e.outcome==='approved'?'existing_initiative':record.destination_type,decision_id:e.decision_id,decision_revision:e.decision_revision,author_id:e.author_id,reason:e.reason,outcome:e.outcome,decided_at:when,capability_ref:copy(cap)};const history=record.history??[{entity_id:record.entity_id,destination_type:record.destination_type,operation_id:record.operation_id}];state.autosDestinations={...state.autosDestinations,[String(e.occurrence_key)]:{...record,entity_id:entity,destination_type:String(entry.destination_type),decision_revision:Number(e.decision_revision),history:[...history,entry]}};state.revision++;
         result={vault_scope:c.vault_scope,authority_id:c.authority_id,project_id:project,issuer_id:c.host_id,operation_id:operation,revision:state.revision,status:'committed',kind:'recordAutosDreamOwnerDecision',entity_id:entity,occurrence_key:String(e.occurrence_key),proposal_hash:String(e.proposal_hash),material_hash:record.material_hash,decision_id:String(e.decision_id),decision_revision:Number(e.decision_revision),author_id:String(e.author_id),reason:String(e.reason),outcome:String(e.outcome),decided_at:when,capability_ref:copy(cap)} as CommandResult;
       }catch(caught){error=errorCode(caught);state=copy(previous);}
-      const receipt:AuthorityReceipt={signature,revision:state.revision,result,error};const event:CoordinationCommittedEvent={id:uuid(),deviceId:'task-authority',timestamp:eventTime,type:'project_coordination_committed',protocol:'task-coordination-event/v1',vaultScope:c.vault_scope,authorityId:c.authority_id,projectId:project,previousRevision:previous.revision,revision:state.revision,operationKey:JSON.stringify([c.host_id,operation]),signature,issuerId:c.host_id,operationId:operation,state,receipt,delta:[]};try{await this.journal!.append(event);await repo.apply(event);}catch{this.healthy=false;this.suspended=true;fail('authority_unavailable');}finally{release?.();}if(error)fail(error);return result;
+      const receipt:AuthorityReceipt={signature,revision:state.revision,result,error};const event:CoordinationCommittedEvent={id:uuid(),deviceId:'task-authority',timestamp:eventTime,type:'project_coordination_committed',protocol:'task-coordination-event/v1',vaultScope:c.vault_scope,authorityId:c.authority_id,projectId:project,previousRevision:previous.revision,revision:state.revision,operationKey:JSON.stringify([c.host_id,operation]),signature,issuerId:c.host_id,operationId:operation,state,receipt,delta:[]};try{await this.appendAutosEvent(event,c);}finally{release?.();}if(error)fail(error);return result;
     });
   }
   private async ensureAutosDreamDestination(value:unknown):Promise<unknown>{
@@ -249,7 +259,7 @@ export class TaskAuthorityRuntime {
         result={vault_scope:c.vault_scope,authority_id:c.authority_id,project_id:project,issuer_id:c.host_id,operation_id:operation,revision:state.revision,status:'committed',kind:'ensureAutosDreamDestination',entity_id:entityId,occurrence_key:String(e.occurrence_key),proposal_hash:String(e.proposal_hash),material_hash:String(e.material_hash),committed_at:new Date(eventTime).toISOString(),destination_type:String(destination.type),capability_ref:copy(capability)} as CommandResult;
       }catch(caught){error=errorCode(caught);state=copy(previous);delta=[];}
       const receipt:AuthorityReceipt={signature,revision:state.revision,result,error};const event:CoordinationCommittedEvent={id:uuid(),deviceId:'task-authority',timestamp:eventTime,type:'project_coordination_committed',protocol:'task-coordination-event/v1',vaultScope:c.vault_scope,authorityId:c.authority_id,projectId:project,previousRevision:previous.revision,revision:state.revision,operationKey:JSON.stringify([c.host_id,operation]),signature,issuerId:c.host_id,operationId:operation,state,receipt,delta};
-      try{await this.journal!.append(event);await repo.apply(event);}catch{this.healthy=false;this.suspended=true;fail('authority_unavailable');}finally{release?.();}if(error)fail(error);return result;
+      try{await this.appendAutosEvent(event,c);}finally{release?.();}if(error)fail(error);return result;
     });
   }
   private async executeClosureCommand(value:unknown):Promise<unknown>{
