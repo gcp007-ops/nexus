@@ -38,6 +38,8 @@ export { criarFonteDesfechoManifesto, registrarDesfechoAutos } from "./src/nexus
 export { criarVerificadorDecisaoAutos } from "./src/nexus-integration/dream-autos-decisao-entrada";
 export { criarSignatarioAutos } from "./src/nexus-integration/dream-autos-signatario";
 export { publicarBancada } from "./src/nexus-integration/dream-autos-publicacao";
+export { createNexusIntegrationModule } from "./src/internal-modules/nexus-integration/module";
+export { cicloAgendaModule } from "./src/internal-modules/ciclo-agenda/module";
 `,
     },
     bundle: true, platform: "node", target: "node22", format: "cjs",

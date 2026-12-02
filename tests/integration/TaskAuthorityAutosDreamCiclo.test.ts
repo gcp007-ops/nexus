@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { generateKeyPairSync, createHash, sign } from "node:crypto";
 import { mkdtemp, mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { tmpdir } from "node:os";
+import { hostname, tmpdir } from "node:os";
 import { fixture } from "../helpers/taskAuthorityFixture";
 import { TaskAuthorityRuntime } from "../../src/agents/taskManager/authority/TaskAuthorityRuntime";
 
@@ -125,12 +125,13 @@ habilitado("recupera destino após perda de projeção, drena duas páginas e re
       ler: portaAutos.reconciliar, lerVinculos: portaAutos.lerVinculos,
       vigencia: (dados: unknown, efeito: () => Promise<void>) =>
         d.comVigenciaAutos(vigencia, dados, ["autos_pendencia_publicar"], efeito, python),
-      escrever: (envelope: unknown) => d.publicarBancada({
-        raiz: publicacoes, keyId: "prova", privateKey: chaves.privateKey, envelope, modo: 0o640,
+      escrever: (envelope: unknown, assegurarAtivo?: () => void) => d.publicarBancada({
+        raiz: publicacoes, keyId: "prova", privateKey: chaves.privateKey, envelope, modo: 0o640, assegurarAtivo,
       }),
     });
     desinstalar = await d.instalarHostAutos({
-      habilitado: true, qualificado: async () => true, processos: ["PRC-A"], limite: 1, maxPaginas: 1,
+      hostId: hostname().toLowerCase(), habilitado: true, qualificado: async () => true,
+      processos: ["PRC-A"], limite: 1, maxPaginas: 1,
       comEstado: (fn: unknown) => d.comEstadoAutos({ dir: coleta, python }, fn),
       listar: leitor, consultar: (chave: string, processos: string[]) => leitor({ processos, limite: 1, chave }),
       lerEstadoVinculo: (chave:string, processos:string[]) => leitor({ processos, limite:1, chave, estadoVinculo:true }),
@@ -311,3 +312,228 @@ habilitado("Dream lê a última decisão diretamente do diário de autoridade do
     await f.cleanup();
   }
 }, 30000);
+
+habilitado("drena duas páginas pela agenda instalada e retoma leitor e índice pela prova vigente", async () => {
+  const d = require(dream!);
+  const raiz = await mkdtemp(join(tmpdir(), "autos-dream-consumo-"));
+  const f = await fixture();
+  const autoridade = new TaskAuthorityRuntime(f.storage);
+  let encerrarAgenda: (() => Promise<void>) | undefined;
+  try {
+    const vigencia = join(raiz, "vigencia");
+    const publicacoes = join(raiz, "publicados");
+    const desfechos = join(raiz, "desfechos");
+    const coleta = join(raiz, "coleta");
+    await Promise.all([vigencia,publicacoes,desfechos,coleta].map(dir => mkdir(dir,{mode:0o700})));
+    await writeFile(join(vigencia,".autos-vigencia.lock"),"");
+    await writeFile(join(coleta,"coleta.lock"),"");
+    const chaves = generateKeyPairSync("ed25519");
+    const publica = chaves.publicKey.export({format:"der",type:"spki"}).subarray(-32);
+    await writeFile(join(raiz,"smartway.json"), JSON.stringify({
+      habilitado:true, ...escrow, vigencia, publicacoes, chaves:{prova:publica.toString("base64")},
+      limites:{ocorrencias:20,publicacoes:20,arquivos:200,segundos:2},
+    }));
+    function executar<T=EstadoSmartWay>(acao:string,...args:string[]):T {
+      const saida=execFileSync(python!,[script!,sw!,raiz,acao,...args],{
+        encoding:"utf8",timeout:8000,env:{...process.env,PYTHONDONTWRITEBYTECODE:"1"},
+      });
+      return JSON.parse(saida.trim().split("\n").at(-1)!);
+    }
+    const total=9;
+    const entrada=executar("seed-consumo",String(total));
+    const occurrences=entrada.ocorrencias.map(o=>o.chave);
+    expect(occurrences).toHaveLength(total);
+    const grants=[
+      {...publicar,acao:"autos_pendencia_publicar"},
+      {...devolver,acao:"autos_pendencia_publicar"},
+      {...destinar,acao:"autos_pendencia_destinar"},
+      {...publicar,id:"aceitar",acao:"autos_pendencia_aceitar"},
+      {...publicar,id:"retomar",acao:"autos_pendencia_retomar"},
+    ].map(c=>({...escrow,...c,estado:"vigente",ocorrencias:occurrences,vence_em:"2039-01-01T00:00:00.000Z"}));
+    await writeFile(join(vigencia,"vigencia.json"), JSON.stringify({
+      protocolo:"autos-dream-vigencia/v1",revisao:1,concessoes:grants,
+    }));
+    await f.admit();
+    await f.runtime.close();
+    let porta:Parameters<NonNullable<typeof f.config.bindHost>>[0] | undefined;
+    await autoridade.configure({
+      ...f.config,bindHost:p=>{porta=p;},
+      autosDestinationValidator:async cmd => {
+        if (!occurrences.includes(String(cmd.occurrence_key))) return null;
+        const c = cmd.capability_ref as {id:string;version:number;revision:number;hash:string};
+        return d.adquirirVigenciaAutos(vigencia,{...escrow,ocorrencia:cmd.occurrence_key,
+          concessao:{id:c.id,versao:c.version,revisao:c.revision,hash:c.hash}},
+          ["autos_pendencia_destinar"],python);
+      },
+    });
+    const cliente=d.criarAutoridadeAutos({habilitado:true,port:porta,qualificado:async()=>true});
+    const optionsLeitor={python,db:join(raiz,"demanda.db"),timeoutSeconds:4,
+      script:join(sw!,"Scripts/maintenance/listar_autos_dream_encaminhamentos.py"),maxOutputBytes:65536};
+    const leitor=d.criarLeitorAutos(optionsLeitor);
+    const lerProvas=(chave:string)=>leitor({chave,processos:["PRC-A"],limite:1,provasManifesto:true});
+    const armazem={raiz:desfechos,uidExecutor:process.geteuid!()};
+    const signatario=d.criarSignatarioAutos({
+      ambiente:escrow.ambiente,concessao:publicar,concessaoDevolucao:devolver,responsavel:"Dream",
+      proximaAcao:"Conferir consumo",ler:cliente.reconciliar,
+      fonteDesfecho:d.criarFonteDesfechoManifesto({...armazem,lerProvas}),
+      vigencia:(dados:unknown,efeito:()=>Promise<void>)=>d.comVigenciaAutos(vigencia,dados,["autos_pendencia_publicar"],efeito,python),
+      escrever:(envelope:unknown,assegurarAtivo?:()=>void)=>d.publicarBancada({
+        raiz:publicacoes,keyId:"prova",privateKey:chaves.privateKey,envelope,modo:0o640,assegurarAtivo,
+      }),
+    });
+    const propor=async(o:OcorrenciaBancada,operationId:string)=>({
+        protocol:"autos-dream-destination/v1",vault_scope:"v",authority_id:"a",project_id:"p",issuer_id:"host",
+        operation_id:operationId,occurrence_key:o.chave,
+        expected_revision:(await f.repository.getState("p"))!.revision,
+        proposal_hash:hash("retomar:"+o.chave),material_hash:o.hash_material,
+        capability_ref:{id:destinar.id,version:destinar.versao,revision:destinar.revisao,hash:destinar.hash},
+        destination:{type:"task",title:"Conferir consumo "+o.chave,description:"Acompanhar a prova da etapa"},
+    });
+    const comandos=new Map<string,Awaited<ReturnType<typeof propor>>>();
+    const hostId=hostname().toLowerCase();
+    const modulo=d.createNexusIntegrationModule({
+      createRuntime:()=>({start:()=>{},stop:()=>{}}),
+      provisionarAutos:()=>({
+        hostId,qualificado:async(candidato:string)=>candidato===hostId,
+        processos:["PRC-A"],limite:5,maxPaginas:1,leitor:optionsLeitor,
+        estado:{dir:coleta,python},portaAutoridade:porta,signatario,
+        propor:async(o:OcorrenciaBancada,id:string)=>{
+          const c=await propor(o,id);
+          comandos.set(o.chave,c);
+          return c;
+        },
+      }),
+    });
+    type Rodada={slot:string;resultado:string;motivo:string;evidencia?:string};
+    const machineState:{cicloAgenda?:{historico:Record<string,Rodada>}}={};
+    const agora=Date.now.bind(Date);
+    const medidas: Array<Rodada & {milissegundos:number}>=[];
+    let inicio=agora();
+    let aoConcluir:((r:Rodada)=>void)|undefined;
+    const cleanups:Array<()=>void>=[];
+    const ctx={
+      app:{workspace:{}},vaultRoot:raiz,machineState,
+      sharedSettings:{cicloAgenda:{agendadorLigado:true,
+        horarios:Object.fromEntries(d.CATALOGO_PADRAO.filter((s:{id:string})=>s.id!=="dream-autos-coleta")
+          .map((s:{id:string})=>[s.id,[]]))}},
+      isServer:()=>true,isThinkBoxServerAuthorized:()=>true,
+      getManifestEntry:()=>null,registerView:()=>{},registerCommand:()=>{},notice:()=>{},
+      registerCleanup:(f:()=>void)=>{cleanups.push(f);},
+      saveMachineStateStrict:async()=>{
+        const r=machineState.cicloAgenda?.historico["dream-autos-coleta"];
+        if(r && r.resultado!=="disparado"){
+          medidas.push({...r,milissegundos:agora()-inicio});
+          aoConcluir?.(r);
+        }
+      },
+    };
+    encerrarAgenda=async()=>{
+      await d.cicloAgendaModule.deactivate();
+      await modulo.deactivate();
+      for(const cleanup of cleanups.splice(0)) cleanup();
+      jest.useRealTimers();
+    };
+    jest.useFakeTimers({doNotFake:["nextTick","setImmediate","setTimeout","clearTimeout","performance"]});
+    const iniciarAgenda=async()=>{
+      await modulo.activate(ctx);
+      await d.cicloAgendaModule.activate(ctx);
+      const limite=agora()+3000;
+      while(!d.obterColetaAutos()){
+        if(agora()>=limite) throw Error("A porta qualificada de Autos não foi instalada");
+        await new Promise(resolve=>setTimeout(resolve,10));
+      }
+    };
+    jest.setSystemTime(new Date(2026,11,2,10,4));
+    await iniciarAgenda();
+    const tique=async(minutos:number)=>{
+      inicio=agora();
+      let timeout: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const concluido=new Promise<Rodada>((resolve,reject)=>{
+          aoConcluir=resolve;
+          timeout=setTimeout(()=>reject(Error("A agenda não registrou o fim da rodada")),15000);
+        });
+        const [,r]=await Promise.all([jest.advanceTimersByTimeAsync(minutos*60_000),concluido]);
+        expect(r.resultado).toBe("provado");
+        expect(JSON.parse(r.evidencia!)).toMatchObject({
+          protocolo:"autos-dream-rodada/v1",hostId,slot:r.slot,intervaloMs:300_000,
+        });
+        return r;
+      } finally {
+        if(timeout) clearTimeout(timeout);
+        aoConcluir=undefined;
+      }
+    };
+    expect((await tique(1)).motivo).toContain("5 vistas");
+    expect(comandos.size).toBe(5);
+    expect(executar("status").ocorrencias.every(o=>o.estado==="publicado")).toBe(true);
+    await d.cicloAgendaModule.deactivate();
+    await modulo.deactivate();
+    jest.setSystemTime(new Date(2026,11,2,10,14)); // A rodada das 10h10 foi perdida.
+    await iniciarAgenda();
+    expect((await tique(1)).motivo).toContain("4 vistas");
+    expect(comandos.size).toBe(total);
+    expect(await f.cache.query("SELECT id FROM tasks WHERE title LIKE 'Conferir consumo %'")).toHaveLength(total);
+    await encerrarAgenda();
+    encerrarAgenda=undefined;
+    expect(d.obterColetaAutos()).toBeNull();
+    const inicioAceite=agora();
+    const aceitos=executar("aceitar-consumo").ocorrencias;
+    const aceiteMillis=agora()-inicioAceite;
+    expect(aceitos.every(o=>o.estado==="encaminhado")).toBe(true);
+    const observar=(doc:string,etapa:string,versao:string,valor="confirmado")=>
+      executar("observar-consumo",doc,etapa,versao,valor);
+    const consumir=async (pos:number, etapa:string, revisao:number) => {
+      const o=aceitos[pos],c=comandos.get(o.chave)!;
+      const {alvos}=await lerProvas(o.chave);
+      expect(alvos).toEqual([expect.objectContaining({documento:"doc-"+pos,
+        evidencia_ref:expect.stringMatching(new RegExp("^"+etapa+":"))})]);
+      const ref=await d.registrarDesfechoAutos(armazem,{
+        occurrence_key:o.chave,operation_id:c.operation_id,material_hash:o.hash_material,
+        destination:o.destino,revision:revisao,confirmed_at:new Date().toISOString(),alvos,
+      });
+      await signatario.devolver(c,revisao,ref);
+    };
+
+    observar("doc-0","leitor","antiga");
+    observar("doc-1","leitor","atual");
+    observar("doc-1","indice","antiga");
+    expect((await lerProvas(aceitos[0].chave)).alvos).toEqual([]);
+    expect((await lerProvas(aceitos[1].chave)).alvos).toEqual([]);
+    observar("doc-0","leitor","atual");
+    const inicioRetorno=agora();
+    await consumir(0,"leitor",100);
+    observar("doc-0","leitor","atual");
+    expect(executar("worker").ocorrencias.slice(0,2).map(o=>o.estado)).toEqual(["finalizado","encaminhado"]);
+
+    observar("doc-1","indice","atual");
+    await consumir(1,"indice",101);
+    observar("doc-1","indice","atual","defasado");
+    const interrompido=executar("worker");
+    expect(interrompido.ocorrencias.slice(0,2).map(o=>o.estado)).toEqual(["finalizado","encaminhado"]);
+    expect(interrompido.agendados).toHaveLength(1);
+    observar("doc-1","indice","atual");
+    // Após a defasagem, a confirmação inicia outro episódio e exige nova devolutiva.
+    await consumir(1,"indice",102);
+    for(let i=2;i<total;i++){
+      const etapa=i%2===0?"leitor":"indice";
+      observar("doc-"+i,etapa,"atual");
+      await consumir(i,etapa,102+i);
+    }
+    const resultado=executar("worker");
+    expect(resultado.ocorrencias.every(o=>o.estado==="finalizado")).toBe(true);
+    expect(resultado.agendados.map(a=>[a.chave_json,a.geracao]))
+      .toEqual(Array.from({length:total},(_,i)=>[JSON.stringify(["AUT-A","doc-"+i]),1]));
+    expect(executar("worker").agendados).toEqual(resultado.agendados);
+    expect(resultado.pedidos.find(p=>p.id_processo==="PRC-B")).toEqual(
+      entrada.pedidos.find(p=>p.id_processo==="PRC-B"));
+    console.info("AUTOS_DREAM_CADENCIA",JSON.stringify({
+      ocorrencias:total,limitePagina:5,maxPaginas:1,medidas,aceiteMillis,retornoMillis:agora()-inicioRetorno,
+    }));
+  } finally {
+    await encerrarAgenda?.();
+    await autoridade.close();
+    await f.cleanup();
+    await rm(raiz,{recursive:true,force:true});
+  }
+},90000);
