@@ -139,6 +139,7 @@ export type CommandOutcome =
   | { status: 'started'; dispatch_id: string; effect_id: string }
   | { status: 'confirmed' | 'rejected' | 'failed' | 'indeterminate'; effect_id: string }
   | { status: 'committed'; effect_id: string; task_id: string; receipt_ref: ArtifactRef }
+  | { status: 'committed'; kind: 'ensureAutosDreamDestination'; entity_id: string; occurrence_key:string; proposal_hash:string; destination_type:string; capability_ref:{id:string;version:number;revision:number;hash:string} }
   | { status: 'committed'; kind: string; entity_id: string };
 export interface ArtifactRef { artifact_id: string; hash: string }
 export type CommandResult = OperationIdentity & CommandOutcome;
@@ -149,10 +150,10 @@ export type QueryResult =
 export function normalizeCommandResult(value: unknown): CommandResult {
   const r=object(value);text(r.status);
   const identity=['vault_scope','authority_id','project_id','issuer_id','operation_id','revision'];
-  const statuses:Record<string,string[]>={admitted:['epoch','baseline_hash'],acquired:['epoch','lease_id','expires_at','resources'],renewed:['epoch','lease_id','expires_at'],released:[],dispatched:['epoch','effect_id','dispatch_id'],started:['dispatch_id','effect_id'],confirmed:['effect_id'],rejected:['effect_id'],failed:['effect_id'],indeterminate:['effect_id'],committed:'entity_id' in r?['kind','entity_id']:['effect_id','task_id','receipt_ref']};
+  const statuses:Record<string,string[]>={admitted:['epoch','baseline_hash'],acquired:['epoch','lease_id','expires_at','resources'],renewed:['epoch','lease_id','expires_at'],released:[],dispatched:['epoch','effect_id','dispatch_id'],started:['dispatch_id','effect_id'],confirmed:['effect_id'],rejected:['effect_id'],failed:['effect_id'],indeterminate:['effect_id'],committed:r.kind==='ensureAutosDreamDestination'?['kind','entity_id','occurrence_key','proposal_hash','destination_type','capability_ref']:'entity_id' in r?['kind','entity_id']:['effect_id','task_id','receipt_ref']};
   const fields=statuses[r.status as string];if(!fields || !Object.prototype.hasOwnProperty.call(statuses,r.status as string))invalid();
   keys(r,[...identity,'status',...fields]);identity.slice(0,-1).forEach(k=>text(r[k]));integer(r.revision);
-  for(const field of fields){if(field==='epoch')integer(r[field]);else if(field==='baseline_hash')hash(r[field]);else if(field==='resources')resources(r[field]);else if(field==='receipt_ref')artifact(r[field]);else{text(r[field]);if(field==='expires_at' && (typeof r[field]!=='string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(r[field]) || !Number.isFinite(Date.parse(r[field]))))invalid();}}
+  for(const field of fields){if(field==='epoch')integer(r[field]);else if(field==='baseline_hash')hash(r[field]);else if(field==='resources')resources(r[field]);else if(field==='receipt_ref')artifact(r[field]);else if(field==='capability_ref')capability(r[field]);else if(field==='occurrence_key')hash(r[field]);else if(field==='proposal_hash')hash(r[field]);else if(field==='destination_type')oneOf(r[field],['task','owner_decision','existing_initiative']);else{text(r[field]);if(field==='expires_at' && (typeof r[field]!=='string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(r[field]) || !Number.isFinite(Date.parse(r[field]))))invalid();}}
   return JSON.parse(JSON.stringify(r)) as CommandResult;
 }
 export function normalizeQueryResult(value:unknown):QueryResult {
