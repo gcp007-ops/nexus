@@ -1,5 +1,5 @@
 """Processo de qualificação SmartWay para o ensaio integrado Dream e Nexus."""
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import os
@@ -72,13 +72,18 @@ def seed():
         print(json.dumps({"resultado": worker(db).__dict__, **status(db)}))
 
 
-def seed_consumo(quantidade):
+def seed_consumo(quantidade, *, apos_recusa=False):
     """Materializa publicações certificadas e pré-imagens explícitas de bancada."""
     from autos_consumo import ensure_schema
     from autos_dream_encaminhamentos import Alvo, Ocorrencia, registrar
-    from test_autos_quality_confirmation import CNJ, SOURCE_SHA, published_case
+    import test_autos_quality_confirmation as qualidade
+    CNJ, SOURCE_SHA = qualidade.CNJ, qualidade.SOURCE_SHA
+    if apos_recusa:
+        md = ambiente / "peca-restaurada.md"
+        md.write_text("Texto restaurado para verificação.\n", encoding="utf-8")
+        qualidade.MD_SHA = hashlib.sha256(md.read_bytes()).hexdigest()
 
-    banco_consumo = published_case(ambiente, aprovados=quantidade)
+    banco_consumo = qualidade.published_case(ambiente, aprovados=quantidade)
     banco_consumo.rename(ambiente / "demanda.db")
     agora = datetime.now(timezone.utc).isoformat()
     with sqlite3.connect(ambiente / "demanda.db") as db:
@@ -102,6 +107,8 @@ def seed_consumo(quantidade):
         ):
             db.executescript((raiz_sw / "Scripts/migracoes" / migracao).read_text())
         ensure_schema(db)
+        if apos_recusa:
+            instalar_verificacao(db)
         db.execute("INSERT INTO autos_ref VALUES ('AUT-A',?,'PRC-A','ativo','pje')", (CNJ,))
         db.execute("INSERT INTO autos_sync_solicitacoes VALUES ('controle','PRC-B','preparacao_inventario','solicitado')")
         # Fornecimento explícito de candidatos de retorno para provar o consumidor
@@ -109,7 +116,8 @@ def seed_consumo(quantidade):
         for posicao in range(quantidade):
             condicao = ("texto_vigente", "indice_vigente")[posicao % 2]
             pedido, doc, item = f"P-{posicao}", f"doc-{posicao}", f"item-{posicao}"
-            db.execute("INSERT INTO autos_sync_solicitacoes VALUES (?, 'PRC-A','concluido','concluido')", (pedido,))
+            etapa, estado = ("preparacao_aguarda_consumo", "aguardando") if apos_recusa else ("concluido", "concluido")
+            db.execute("INSERT INTO autos_sync_solicitacoes VALUES (?, 'PRC-A',?,?)", (pedido, etapa, estado))
             upload = {"state": "confirmed", "sha256": SOURCE_SHA, "size": 100,
                       "filename": f"{doc}.pdf", "path": f"/Autos/{doc}.pdf", "item_id": item}
             db.execute("INSERT INTO autos_documentos VALUES ('AUT-A',?,1,?,?)",
@@ -121,14 +129,94 @@ def seed_consumo(quantidade):
                 FROM autos_pdf_md_manifest WHERE document_id=?
             """, (doc,)).fetchone()
             preimagem = {
-                "estado": "concluido", "captura_id": None, "origens": {doc: item},
+                "estado": estado, "captura_id": None, "origens": {doc: item},
                 "transferivel": False, "consumo": {doc: dict(publicacao)},
             }
             alvo = Alvo(doc, SOURCE_SHA, "bancada:ocorrencia", "e" * 64)
-            registrar(db, Ocorrencia(pedido, "PRC-A", "AUT-A", "concluido", f"g-{posicao}",
-                                     f"bancada:{condicao}", preimagem, (alvo,), condicao), agora=agora)
+            motivo = f"bancada:{condicao}"
+            if apos_recusa:
+                alvo = registrar_negativa_fixture(db, pedido, doc, item, CNJ, SOURCE_SHA, dict(publicacao))
+                preimagem.update(etapa=etapa, versoes={doc: SOURCE_SHA})
+                motivo = "leitor:md_ausente_no_corpus"
+            registrar(db, Ocorrencia(pedido, "PRC-A", "AUT-A", etapa, f"g-{posicao}",
+                                     motivo, preimagem, (alvo,), condicao), agora=agora)
         db.commit()
-        print(json.dumps(status(db)))
+        saida = status(db)
+        if apos_recusa:
+            saida.update(documento="doc-0", versao=SOURCE_SHA, md_sha256=qualidade.MD_SHA)
+        print(json.dumps(saida))
+
+
+def instalar_verificacao(db):
+    db.execute("""CREATE TABLE autos_esteira_lacunas(
+        tabela TEXT, ativa INTEGER, razao TEXT, estado_origem TEXT, responsavel TEXT,
+        observado_em TEXT, chave_json TEXT
+    )""")
+    for migracao in ("2027_03_20_autos_retomada_leitor.sql", "2026_12_02_autos_dream_z_verificacoes.sql"):
+        db.executescript((raiz_sw / "Scripts/migracoes" / migracao).read_text())
+
+
+def registrar_negativa_fixture(db, pedido, doc, item, cnj, fonte_sha, material):
+    """Pré-condição de bancada. A preparação operacional tem testes próprios no SmartWay."""
+    from autos_dream_encaminhamentos import Alvo, _json_bytes
+    from autos_preparacao_intake import _preimagem_intencao_cache
+
+    instante = datetime.now(timezone.utc) - timedelta(hours=1)
+    identidade = {
+        "id_processo": "PRC-A", "id_solicitacao": pedido, "id_autos": "AUT-A", "doc_id": doc,
+        "cnj": cnj, "source_key": f"sp:rlp:{item}", "sharepoint_item_id": item,
+        "source_sha256": fonte_sha, **material,
+    }
+    db.execute("""INSERT INTO autos_consumo_retomada_leitor
+      (chave_lacuna,versao_ref,identidade_json,geracao_agenda,preimagem_json,reservada_em,iniciada_em,
+       reconciliar_apos,finalizada_em,execucao_id,estado,valor,motivo)
+      VALUES ('lacuna-bancada',?,?,1,'{}',?,?,?,?,'tentativa-terminal','negativa','ausente','md_ausente_no_corpus')""",
+               (material["md_sha256"], json.dumps(identidade), instante.isoformat(), instante.isoformat(),
+                (instante + timedelta(seconds=5)).isoformat(), (instante + timedelta(seconds=1)).isoformat()))
+    original = db.execute("SELECT * FROM autos_consumo_retomada_leitor").fetchone()
+    documento = db.execute("SELECT * FROM autos_documentos WHERE doc_id=?", (doc,)).fetchone()
+    material_original = {"recibo": dict(original), "fonte": json.loads(_preimagem_intencao_cache(dict(documento)))}
+    digest = hashlib.sha256(_json_bytes(material_original)).hexdigest()
+    return Alvo(doc, fonte_sha, "retomada_leitor:" + original["execucao_id"], digest)
+
+
+def worker_reparo(db):
+    """Usa o leitor real do SmartWay com transporte local e contagem de acessos."""
+    import autos_consumo
+    import autos_service
+
+    arquivo = ambiente / "peca-restaurada.md"
+    contador = ambiente / "acessos-leitor.txt"
+    antes = [list(r) for r in db.execute(
+        "SELECT execucao_id,estado,motivo FROM autos_consumo_retomada_leitor")]
+
+    async def ler_corpus(_db, cnj, nome, *, offset, expected_md_sha256, **_opcoes):
+        assert not db.in_transaction
+        with contador.open("a", encoding="utf-8") as fluxo:
+            fluxo.write("1\n")
+        raw = arquivo.read_bytes()
+        linha = db.execute("""SELECT source_key,source_sha256,confirmed_route_plan_sha256
+          FROM autos_pdf_md_manifest WHERE cnj=? AND confirmed_corpus_path_rel=?""", (cnj, f"{cnj}/{nome}")).fetchone()
+        digest = hashlib.sha256(raw).hexdigest()
+        if digest != expected_md_sha256:
+            return {"status": "defasado", "codigo": "versao_alterada"}
+        conteudo = raw.decode("utf-8")
+        return {"status": "ok", "texto": conteudo, "md_sha256": digest, "source_sha256": linha[1],
+                "source_key": linha[0], "route_plan_sha256": linha[2], "doc": nome,
+                "offset": offset, "total_chars": len(conteudo), "next_offset": None}
+
+    with MonkeyPatch.context() as patch:
+        patch.setattr(autos_service, "ler_peca_corpus", ler_corpus)
+        repo = SimpleNamespace(_conn=db, execute_raw=autos_consumo._config_db(db).execute_raw)
+        resultado = worker(repo)
+    assert [list(r) for r in db.execute(
+        "SELECT execucao_id,estado,motivo FROM autos_consumo_retomada_leitor")] == antes
+    print(json.dumps({
+        "resultado": resultado.__dict__, **status(db),
+        "acessos_leitor": len(contador.read_text().splitlines()) if contador.exists() else 0,
+        "verificacoes": [dict(r) for r in db.execute(
+            "SELECT operacao,estado,reparo_sha256 FROM autos_dream_verificacoes")],
+    }))
 
 
 def aceitar_consumo(db):
@@ -179,6 +267,8 @@ if acao == "seed":
     seed()
 elif acao == "seed-consumo":
     seed_consumo(int(sys.argv[4]))
+elif acao == "seed-reparo":
+    seed_consumo(1, apos_recusa=True)
 else:
     import autos_sync_demanda as demanda
     demanda._supervisor = lambda pessoa: pessoa == "supervisor"
@@ -187,6 +277,20 @@ else:
         if acao == "worker":
             os.environ.pop("FF_AUTOS_DREAM_ADMISSAO", None)
             print(json.dumps({"resultado": worker(con).__dict__, **status(con)}))
+        elif acao == "worker-reparo":
+            worker_reparo(con)
+        elif acao == "conceder-verificacao":
+            from autos_dream_vigencia import atualizar_vigencia
+
+            raiz = ambiente / "vigencia"
+            registro = json.loads((raiz / "vigencia.json").read_text())
+            anterior = registro["revisao"]
+            publica = next(c for c in registro["concessoes"] if c["id"] == "publicar")
+            registro["revisao"] += 1
+            registro["concessoes"].append({
+                **publica, "id": "verificar", "acao": "autos_pendencia_verificar", "hash": "1" * 64,
+            })
+            print(json.dumps({"atualizada": atualizar_vigencia(raiz, anterior, registro)}))
         elif acao == "aceitar-consumo":
             aceitar_consumo(con)
         elif acao == "observar-consumo":

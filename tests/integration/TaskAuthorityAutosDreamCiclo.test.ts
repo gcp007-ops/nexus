@@ -537,3 +537,144 @@ habilitado("drena duas páginas pela agenda instalada e retoma leitor e índice 
     await rm(raiz,{recursive:true,force:true});
   }
 },90000);
+
+habilitado("verifica o reparo autenticado uma vez e libera o alvo apenas com a devolutiva", async () => {
+  const d = require(dream!);
+  const raiz = await mkdtemp(join(tmpdir(), "autos-dream-pos-reparo-"));
+  const f = await fixture();
+  const autoridade = new TaskAuthorityRuntime(f.storage);
+  try {
+    const vigencia = join(raiz, "vigencia");
+    const publicacoes = join(raiz, "publicados");
+    const reparos = join(raiz, "reparos");
+    const desfechos = join(raiz, "desfechos");
+    await Promise.all([vigencia, publicacoes, reparos, desfechos].map(dir => mkdir(dir, { mode: 0o700 })));
+    await writeFile(join(vigencia, ".autos-vigencia.lock"), "");
+    const chaves = generateKeyPairSync("ed25519");
+    const publica = chaves.publicKey.export({ format: "der", type: "spki" }).subarray(-32);
+    await writeFile(join(raiz, "smartway.json"), JSON.stringify({
+      habilitado: true, ...escrow, vigencia, publicacoes,
+      chaves: { prova: publica.toString("base64") },
+      limites: { ocorrencias: 20, publicacoes: 20, arquivos: 100, segundos: 3 },
+    }));
+    function executar<T = EstadoSmartWay>(acao: string, ...args: string[]): T {
+      const saida = execFileSync(python!, [script!, sw!, raiz, acao, ...args], {
+        encoding: "utf8", timeout: 8000, env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1" },
+      });
+      return JSON.parse(saida.trim().split("\n").at(-1)!);
+    }
+    const seed = executar<EstadoSmartWay & { documento: string; versao: string; md_sha256: string }>("seed-reparo");
+    expect(seed.ocorrencias).toHaveLength(1);
+    const [ocorrencia] = seed.ocorrencias;
+    const concessoes = [
+      { ...publicar, acao: "autos_pendencia_publicar" },
+      { ...devolver, acao: "autos_pendencia_publicar" },
+      { ...destinar, acao: "autos_pendencia_destinar" },
+      { ...publicar, id: "aceitar", acao: "autos_pendencia_aceitar" },
+      { ...publicar, id: "retomar", acao: "autos_pendencia_retomar" },
+    ].map(c => ({
+      ...escrow, ...c, estado: "vigente", ocorrencias: [ocorrencia.chave], vence_em: "2039-01-01T00:00:00.000Z",
+    }));
+    await writeFile(join(vigencia, "vigencia.json"), JSON.stringify({
+      protocolo: "autos-dream-vigencia/v1", revisao: 1, concessoes,
+    }));
+    await f.admit();
+    await f.runtime.close();
+    let porta: Parameters<NonNullable<typeof f.config.bindHost>>[0] | undefined;
+    await autoridade.configure({
+      ...f.config,
+      bindHost: p => { porta = p; },
+      autosDestinationValidator: async cmd => {
+        if (cmd.occurrence_key !== ocorrencia.chave || cmd.material_hash !== ocorrencia.hash_material) return null;
+        const c = cmd.capability_ref as { id: string; version: number; revision: number; hash: string };
+        return d.adquirirVigenciaAutos(vigencia, {
+          ...escrow, ocorrencia: cmd.occurrence_key,
+          concessao: { id: c.id, versao: c.version, revisao: c.revision, hash: c.hash },
+        }, ["autos_pendencia_destinar"], python);
+      },
+    });
+    const cliente = d.criarAutoridadeAutos({ habilitado: true, port: porta, qualificado: async () => true });
+    const ler = d.criarLeitorAutos({
+      python, db: join(raiz, "demanda.db"), timeoutSeconds: 4, maxOutputBytes: 65_536,
+      script: join(sw!, "Scripts/maintenance/listar_autos_dream_encaminhamentos.py"),
+    });
+    const lerProvas = () => ler({ chave: ocorrencia.chave, processos: ["PRC-A"], limite: 1, provasManifesto: true });
+    const armazemReparo = { raiz: reparos, uidExecutor: process.geteuid!() };
+    const armazemDesfecho = { raiz: desfechos, uidExecutor: process.geteuid!() };
+    const signatario = d.criarSignatarioAutos({
+      ambiente: escrow.ambiente, concessao: publicar, concessaoDevolucao: devolver,
+      responsavel: "Dream", proximaAcao: "Verificar o reparo do texto", ler: cliente.reconciliar,
+      fonteDesfecho: d.criarFonteDesfechoManifesto({ ...armazemDesfecho, lerProvas }),
+      fonteReparo: d.criarFonteReparoAutos(armazemReparo),
+      vigencia: (dados: unknown, efeito: () => Promise<void>) =>
+        d.comVigenciaAutos(vigencia, dados, ["autos_pendencia_publicar"], efeito, python),
+      escrever: (envelope: unknown, assegurarAtivo?: () => void) => d.publicarBancada({
+        raiz: publicacoes, keyId: "prova", privateKey: chaves.privateKey, envelope, modo: 0o640, assegurarAtivo,
+      }),
+    });
+    const comando = {
+      protocol: "autos-dream-destination/v1", vault_scope: "v", authority_id: "a",
+      project_id: "p", issuer_id: "host", occurrence_key: ocorrencia.chave,
+      operation_id: hash(["autos-dream/v1", "destinar", ocorrencia.chave].join("\0")),
+      expected_revision: (await f.repository.getState("p"))!.revision,
+      proposal_hash: hash("verificar:" + ocorrencia.chave), material_hash: ocorrencia.hash_material,
+      capability_ref: { id: destinar.id, version: destinar.versao, revision: destinar.revisao, hash: destinar.hash },
+      destination: { type: "task", title: "Verificar texto restaurado", description: "Recibo de reparo por versão" },
+    };
+    await cliente.destinar(comando);
+    await signatario.publicar(comando, ocorrencia.hash_material);
+    const [aceita] = executar("aceitar-consumo").ocorrencias;
+    expect(aceita.estado).toBe("encaminhado");
+    const reparoSha = hash("mesma intervenção");
+    const emitirVerificacao = async (revision: number) => {
+      const referencia = await d.registrarReparoAutos(armazemReparo, {
+        vault_scope: comando.vault_scope, authority_id: comando.authority_id,
+        project_id: comando.project_id, issuer_id: comando.issuer_id,
+        occurrence_key: comando.occurrence_key, operation_id: comando.operation_id,
+        material_hash: comando.material_hash, destination: aceita.destino, revision,
+        confirmed_at: new Date().toISOString(), documento: seed.documento, versao: seed.versao,
+        md_sha256: seed.md_sha256, intervencao_ref: "reparo:bancada", reparo_sha256: reparoSha,
+      });
+      const identidadeSignatario = jest.spyOn(process, "geteuid")
+        .mockReturnValue(armazemReparo.uidExecutor + 1);
+      try {
+        await signatario.publicarVerificacao(comando, revision, referencia, () => {});
+      } finally {
+        identidadeSignatario.mockRestore();
+      }
+    };
+    type EstadoReparo = EstadoSmartWay & {
+      acessos_leitor: number;
+      verificacoes: Array<{ operacao: string; estado: string; reparo_sha256: string }>;
+    };
+    await emitirVerificacao(100);
+    expect(executar<EstadoReparo>("worker-reparo").acessos_leitor).toBe(0);
+    expect((await lerProvas()).alvos).toEqual([]);
+    expect(executar<{ atualizada: boolean }>("conceder-verificacao").atualizada).toBe(true);
+    const confirmado = executar<EstadoReparo>("worker-reparo");
+    expect(confirmado.acessos_leitor).toBe(1);
+    expect(confirmado.verificacoes).toEqual([expect.objectContaining({
+      estado: "confirmada", reparo_sha256: reparoSha,
+    })]);
+    expect(confirmado.agendados).toEqual([]);
+    await emitirVerificacao(101);
+    expect(executar<EstadoReparo>("worker-reparo").acessos_leitor).toBe(1);
+    const { alvos } = await lerProvas();
+    expect(alvos).toEqual([expect.objectContaining({ documento: seed.documento, evidencia_ref: "leitor:sp:rlp:item-0" })]);
+    const referencia = await d.registrarDesfechoAutos(armazemDesfecho, {
+      occurrence_key: comando.occurrence_key, operation_id: comando.operation_id,
+      material_hash: comando.material_hash, destination: aceita.destino, revision: 102,
+      confirmed_at: new Date().toISOString(), alvos,
+    });
+    await signatario.devolver(comando, 102, referencia);
+    const final = executar<EstadoReparo>("worker-reparo");
+    expect(final.ocorrencias[0].estado).toBe("finalizado");
+    expect(final.agendados).toEqual([{ chave_json: '["AUT-A","doc-0"]', geracao: 1 }]);
+    expect(executar<EstadoReparo>("worker-reparo")).toMatchObject({ acessos_leitor: 1, agendados: final.agendados });
+    expect(final.pedidos.find(p => p.id_processo === "PRC-B")).toEqual(seed.pedidos.find(p => p.id_processo === "PRC-B"));
+  } finally {
+    await autoridade.close();
+    await f.cleanup();
+    await rm(raiz, { recursive: true, force: true });
+  }
+}, 40_000);
