@@ -664,7 +664,6 @@ export class SQLiteCacheManager implements IStorageBackend, ISQLiteCacheManager 
     }
   }
 
-<<<<<<< HEAD
   /**
    * Report an unreadable database size once, then stay quiet.
    *
@@ -683,16 +682,6 @@ export class SQLiteCacheManager implements IStorageBackend, ISQLiteCacheManager 
       + `frequent as before. Reason: ${reason}`
     );
   }
-=======
-      // Cancel any scheduled follow-up. The final save below covers everything
-      // it would have written, and nothing may reach the blob store after
-      // close() returns: Rebuild Cache removes the blob on the next line.
-      this.followUpCancelled = true;
-      if (this.deferredSaveTimer !== null) {
-        window.clearTimeout(this.deferredSaveTimer);
-        this.deferredSaveTimer = null;
-      }
->>>>>>> 7237f8cc (fix(cache): never export a database mid-transaction)
 
   /**
    * Arm the next auto-save tick, sizing the delay to the current database.
@@ -752,7 +741,18 @@ export class SQLiteCacheManager implements IStorageBackend, ISQLiteCacheManager 
         await this.saveInFlight?.catch(() => undefined);
         await this.pendingSave?.catch(() => undefined);
         if (this.db && this.hasUnsavedData && !discardUnsavedChanges) {
-          await this.startSave();
+          try {
+            await this.startSave();
+          } catch (error) {
+            if (!(error instanceof SaveDeferredError)) {
+              throw error;
+            }
+            console.error(
+              '[SQLiteCacheManager] Closing with a transaction still open; the changes since the '
+              + 'last save are not written and are rebuilt from the event store on next start.',
+              error
+            );
+          }
         }
       } finally {
         if (this.db) {
@@ -763,31 +763,6 @@ export class SQLiteCacheManager implements IStorageBackend, ISQLiteCacheManager 
         this.isInitialized = false;
         this.hasUnsavedData = false;
       }
-<<<<<<< HEAD
-=======
-
-      // Final save
-      if (this.hasUnsavedData) {
-        try {
-          await this.saveToFile();
-        } catch (error) {
-          if (!(error instanceof SaveDeferredError)) {
-            throw error;
-          }
-          console.error(
-            '[SQLiteCacheManager] Closing with a transaction still open; the changes since the '
-            + 'last save are not written and are rebuilt from the event store on next start.',
-            error
-          );
-        }
-      }
-
-      if (this.db) {
-        this.bridge.close(this.db);
-        this.db = null;
-      }
-      this.isInitialized = false;
->>>>>>> 7237f8cc (fix(cache): never export a database mid-transaction)
     } catch (error) {
       console.error('[SQLiteCacheManager] Error closing database:', error);
       throw error;
