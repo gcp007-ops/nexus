@@ -1,11 +1,7 @@
 {
   "schemaVersion": 1,
   "nexusVersion": "5.22.0",
-<<<<<<< HEAD
   "generatedAt": "2026-11-10T17:38:55.133Z",
-=======
-  "generatedAt": "2026-11-17T18:06:08.418Z",
->>>>>>> 4db2c749 (fix(task-authority): expose query envelope object to CLI transport)
   "toolCount": 2,
   "tools": [
     {
