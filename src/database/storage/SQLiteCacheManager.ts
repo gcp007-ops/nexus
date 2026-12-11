@@ -591,11 +591,7 @@ export class SQLiteCacheManager implements IStorageBackend, ISQLiteCacheManager 
         this.getDbOrThrow(),
         'SELECT page_count * page_size AS bytes FROM pragma_page_count(), pragma_page_size()'
       );
-<<<<<<< HEAD
       const bytes = typeof row?.bytes === 'bigint' ? Number(row.bytes) : row?.bytes;
-      return typeof bytes === 'number' && Number.isFinite(bytes) ? bytes : 0;
-    } catch {
-=======
       if (typeof bytes === 'number' && Number.isFinite(bytes) && bytes > 0) {
         return bytes;
       }
@@ -603,7 +599,6 @@ export class SQLiteCacheManager implements IStorageBackend, ISQLiteCacheManager 
       return 0;
     } catch (error) {
       this.warnUnreadableDbSizeOnce(error instanceof Error ? error.message : String(error));
->>>>>>> e2e3bfb8 (fix(cache): say so when the auto-save budget cannot read the database size)
       return 0;
     }
   }
