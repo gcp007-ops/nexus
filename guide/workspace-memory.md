@@ -31,9 +31,8 @@ Workspaces scope your sessions, traces, and operations. Every tool call is tagge
 
 When a workspace loads, its **recent activity** is grouped by session and carries the memory, goal, and constraints captured with each trace — so the AI sees not just *what* happened recently but *why*.
 
-<<<<<<< HEAD
 Activity traces keep a compact record of the operation. Large inputs and tool results are represented by a short preview, size, and fingerprint rather than a second full copy of the content. Read the source note or saved output when you need its complete contents. Existing event files are preserved; activity loaded into the local cache uses the same limits.
-=======
+
 ### Progressive loading
 
 For ordinary routing and workspace entry, prefer the compact response:
@@ -57,7 +56,6 @@ Use `--detail full` when the comprehensive legacy briefing is actually needed.
 `full` remains the default during migration. In that mode, `--limit` bounds
 sessions, states, and recent activity; compact mode omits all three as well as
 task data, so lowering `--limit` does not make compact mode more compact.
->>>>>>> bd6fb958 (docs(workspace): document progressive loading)
 
 ---
 
