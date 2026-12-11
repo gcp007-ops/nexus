@@ -1,16 +1,9 @@
 {
   "schemaVersion": 1,
-<<<<<<< HEAD
   "generatedAt": "2026-11-10T17:38:55.133Z",
   "selector": "--help",
-  "toolCount": 78,
+  "toolCount": 80,
   "agentCount": 13,
-=======
-  "generatedAt": "2026-11-17T17:43:25.009Z",
-  "selector": "--help",
-  "toolCount": 84,
-  "agentCount": 14,
->>>>>>> 36f0f977 (fix(tasks): recuperar consumo confirmado e provar ingresso autenticado)
   "agents": {
     "baseManager": 5,
     "canvasManager": 4,
