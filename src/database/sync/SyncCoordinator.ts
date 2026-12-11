@@ -352,7 +352,7 @@ export class SyncCoordinator {
       options.onProgress?.('Rebuilding search indexes', 0, 1);
       await this.sqliteCache.rebuildFTSIndexes();
       await this.sqliteCache.updateSyncState(this.deviceId, Date.now(), {});
-<<<<<<< HEAD
+      await this.taskAuthorityReplay?.();
       try {
         await this.sqliteCache.save();
       } catch (error) {
@@ -360,10 +360,6 @@ export class SyncCoordinator {
         errors.push(warning);
         console.error(`[SyncCoordinator] ${warning}`);
       }
-=======
-      await this.taskAuthorityReplay?.();
-      await this.sqliteCache.save();
->>>>>>> 9e50cd81 (feat(tasks): persistir autoridade exclusiva e comandos coordenados)
 
       options.onProgress?.('Complete', 1, 1);
 
