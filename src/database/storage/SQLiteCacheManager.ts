@@ -571,35 +571,6 @@ export class SQLiteCacheManager implements IStorageBackend, ISQLiteCacheManager 
     return pending;
   }
 
-<<<<<<< HEAD
-  /** Close the cache, saving pending changes unless a rebuild will discard it. */
-  close({ discardUnsavedChanges = false }: { discardUnsavedChanges?: boolean } = {}): Promise<void> {
-    this.closeInFlight ??= this.closeDatabase(discardUnsavedChanges).finally(() => {
-      this.closeInFlight = null;
-    });
-    return this.closeInFlight;
-  }
-
-  private async closeDatabase(discardUnsavedChanges: boolean): Promise<void> {
-    this.stopAutoSave();
-    try {
-      try {
-        // Drain any existing blob write before closing. Rebuild Cache deletes
-        // the snapshot after this, and a late write could bring it back.
-        await this.saveInFlight?.catch(() => undefined);
-        await this.pendingSave?.catch(() => undefined);
-        if (this.db && this.hasUnsavedData && !discardUnsavedChanges) {
-          await this.startSave();
-        }
-      } finally {
-        if (this.db) {
-          this.bridge.close(this.db);
-          this.db = null;
-        }
-        this.sqlite3 = null;
-        this.isInitialized = false;
-        this.hasUnsavedData = false;
-=======
   /**
    * On-disk size of the database, or 0 when it cannot be read.
    *
@@ -609,9 +580,11 @@ export class SQLiteCacheManager implements IStorageBackend, ISQLiteCacheManager 
    */
   private getDatabaseSizeBytes(): number {
     try {
-      const bytes = this.getDbOrThrow().selectValue(
-        'SELECT page_count * page_size FROM pragma_page_count(), pragma_page_size()'
+      const row = this.bridge.queryOne<{ bytes: unknown }>(
+        this.getDbOrThrow(),
+        'SELECT page_count * page_size AS bytes FROM pragma_page_count(), pragma_page_size()'
       );
+      const bytes = typeof row?.bytes === 'bigint' ? Number(row.bytes) : row?.bytes;
       return typeof bytes === 'number' && Number.isFinite(bytes) ? bytes : 0;
     } catch {
       return 0;
@@ -659,18 +632,33 @@ export class SQLiteCacheManager implements IStorageBackend, ISQLiteCacheManager 
     }, delay);
   }
 
-  /**
-   * Close the database and save to file
-   */
-  async close(): Promise<void> {
+  /** Close the cache, saving pending changes unless a rebuild will discard it. */
+  close({ discardUnsavedChanges = false }: { discardUnsavedChanges?: boolean } = {}): Promise<void> {
+    this.closeInFlight ??= this.closeDatabase(discardUnsavedChanges).finally(() => {
+      this.closeInFlight = null;
+    });
+    return this.closeInFlight;
+  }
+
+  private async closeDatabase(discardUnsavedChanges: boolean): Promise<void> {
+    this.stopAutoSave();
     try {
-      // Stop auto-save. `isInitialized` is cleared first so a tick already in
-      // flight does not re-arm behind us.
-      this.isInitialized = false;
-      if (this.autoSaveTimer) {
-        window.clearTimeout(this.autoSaveTimer);
-        this.autoSaveTimer = null;
->>>>>>> 341737ea (perf(cache): derive the auto-save period from a write budget, not a constant)
+      try {
+        // Drain any existing blob write before closing. Rebuild Cache deletes
+        // the snapshot after this, and a late write could bring it back.
+        await this.saveInFlight?.catch(() => undefined);
+        await this.pendingSave?.catch(() => undefined);
+        if (this.db && this.hasUnsavedData && !discardUnsavedChanges) {
+          await this.startSave();
+        }
+      } finally {
+        if (this.db) {
+          this.bridge.close(this.db);
+          this.db = null;
+        }
+        this.sqlite3 = null;
+        this.isInitialized = false;
+        this.hasUnsavedData = false;
       }
     } catch (error) {
       console.error('[SQLiteCacheManager] Error closing database:', error);
