@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "generatedAt": "2026-12-10T13:21:13.757Z",
   "selector": "--help",
-  "toolCount": 80,
+  "toolCount": 82,
   "agentCount": 13,
   "agents": {
     "baseManager": 5,
@@ -16,7 +16,7 @@
     "searchManager": 4,
     "skills": 6,
     "storageManager": 6,
-    "taskManager": 11,
+    "taskManager": 13,
     "webTools": 5
   },
   "tools": [
@@ -2962,6 +2962,46 @@
       ],
       "examples": [
         "task archive-project \"projectId-value\""
+      ]
+    },
+    {
+      "agent": "taskManager",
+      "tool": "coordinateProject",
+      "description": "Execute a conditional authority envelope with stable identity; configured authority required.",
+      "command": "task coordinate-project",
+      "usage": "task coordinate-project --envelope <envelope>",
+      "arguments": [
+        {
+          "name": "envelope",
+          "flag": "--envelope",
+          "type": "object",
+          "required": true,
+          "positional": false,
+          "description": "[REQUIRED] No description provided (object)"
+        }
+      ],
+      "examples": [
+        "task coordinate-project --envelope '{\"key\":\"value\"}'"
+      ]
+    },
+    {
+      "agent": "taskManager",
+      "tool": "coordinationStatus",
+      "description": "Query authority admission, resources, revisions and durable operation receipts without mutation.",
+      "command": "task coordination-status",
+      "usage": "task coordination-status --envelope <envelope>",
+      "arguments": [
+        {
+          "name": "envelope",
+          "flag": "--envelope",
+          "type": "object",
+          "required": true,
+          "positional": false,
+          "description": "[REQUIRED] No description provided (object)"
+        }
+      ],
+      "examples": [
+        "task coordination-status --envelope '{\"key\":\"value\"}'"
       ]
     },
     {
