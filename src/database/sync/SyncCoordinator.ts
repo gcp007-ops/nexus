@@ -353,7 +353,7 @@ export class SyncCoordinator {
       await this.sqliteCache.rebuildFTSIndexes();
       await this.sqliteCache.updateSyncState(this.deviceId, Date.now(), {});
       await this.taskAuthorityReplay?.();
-<<<<<<< HEAD
+      await this.seedReconcileCursors();
       try {
         await this.sqliteCache.save();
       } catch (error) {
@@ -361,10 +361,6 @@ export class SyncCoordinator {
         errors.push(warning);
         console.error(`[SyncCoordinator] ${warning}`);
       }
-=======
-      await this.seedReconcileCursors();
-      await this.sqliteCache.save();
->>>>>>> 8ca24f1f (fix(sync): a start with nothing new no longer rescans the event store)
 
       options.onProgress?.('Complete', 1, 1);
 
