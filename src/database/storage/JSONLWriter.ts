@@ -380,6 +380,34 @@ export class JSONLWriter {
   }
 
   /**
+   * Append already-stamped events (id, deviceId and timestamp set upstream) in ONE
+   * write, so a batch lands whole or not at all. Ids already written by this writer
+   * are skipped; the caller decides idempotency across restarts.
+   */
+  async appendPreparedEvents<T extends BaseStorageEvent>(relativePath: string, prepared: readonly T[]): Promise<void> {
+    let seen = this.preparedEvents.get(relativePath);
+    const fresh = prepared.filter(event => !seen?.has(event.id));
+    if (fresh.length === 0) return;
+    try {
+      this.notifyBeforeWrite(relativePath);
+      await this.router.appendEvents(relativePath, [...fresh]);
+      if (!seen) {
+        seen = new Map();
+        this.preparedEvents.set(relativePath, seen);
+      }
+      for (const event of fresh) seen.set(event.id, event);
+      while (seen.size > JSONLWriter.PREPARED_ID_CAP) {
+        const oldest = seen.keys().next().value;
+        if (oldest === undefined) break;
+        seen.delete(oldest);
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      throw new Error('Failed to append prepared events: ' + message);
+    }
+  }
+
+  /**
    * Append multiple events to a JSONL file in a single write (efficient for migration)
    *
    * Unlike appendEvent which reads/writes for each event, this batches all events

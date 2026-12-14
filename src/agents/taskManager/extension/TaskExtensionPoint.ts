@@ -9,6 +9,8 @@ import type { JSONLWriter } from '../../../database/storage/JSONLWriter';
 import type { SQLiteCacheManager } from '../../../database/storage/SQLiteCacheManager';
 import { TaskEventApplier } from '../../../database/sync/TaskEventApplier';
 import { taskStreamPath } from '../../../database/repositories/base/workspaceStreamPath';
+import type { QueryCache } from '../../../database/optimizations/QueryCache';
+import type { TaskBoardNotifier, TaskBoardEventPayload } from '../services/TaskService';
 import { readSnapshot, planOnClone } from './TaskExtensionPlanning';
 
 export const TASK_EXTENSION_PROTOCOL = 'nexus-task-extension/v1' as const;
@@ -53,6 +55,8 @@ export interface NexusTaskExtensionPoint {
   readProjectSnapshot(projectId: string): Promise<ProjectSnapshot>;
   planMutation(intent: TaskMutationIntent): Promise<{ events: OperationalTaskEvent[]; after: ProjectSnapshot }>;
   commitEvents(events: OperationalTaskEvent[], token: WriteGuardBypass): Promise<void>;
+  /** Ids (of those given) already written, read from the stream or the cache; survives a restart. Optional and additive. */
+  filterCommitted?(eventIds: string[]): Promise<string[]>;
   issueWriteGuardBypass(): WriteGuardBypass;
   onStorageLifecycle(fn: LifecycleListener): () => void;
 }
@@ -70,13 +74,18 @@ export class TaskExtensionRegistry implements NexusTaskExtensionPoint, TaskWrite
   private readonly observers = new Set<AppliedObserver>();
   private readonly lifecycle = new Set<LifecycleListener>();
   private readonly bypassTokens = new WeakSet<object>();
-  private readonly committedIds = new Set<string>();
-  private static readonly COMMITTED_ID_CAP = 10000;
   private lastLifecycle: 'ready' | 'closing' | null = null;
   private rebuildDepth = 0;
   private readonly commitApplier: TaskEventApplier;
 
-  constructor(private readonly deps: { sqliteCache: SQLiteCacheManager; jsonlWriter: JSONLWriter }) {
+  constructor(private readonly deps: {
+    sqliteCache: SQLiteCacheManager;
+    jsonlWriter: JSONLWriter;
+    /** After a commit the cache of reads is dropped, as the sync path does. */
+    queryCache?: Pick<QueryCache, 'invalidateByType'>;
+    /** After a commit the task board is told what changed. */
+    taskBoard?: TaskBoardNotifier;
+  }) {
     // Private applier with no observer: commitEvents notifies once, as 'local'.
     this.commitApplier = new TaskEventApplier(deps.sqliteCache);
   }
@@ -119,30 +128,91 @@ export class TaskExtensionRegistry implements NexusTaskExtensionPoint, TaskWrite
     return planOnClone(this.deps.sqliteCache, intent);
   }
 
+  async filterCommitted(eventIds: string[]): Promise<string[]> {
+    const wanted = [...new Set(eventIds)];
+    const applied = await this.appliedIds(wanted);
+    const rest = wanted.filter(id => !applied.has(id));
+    if (rest.length > 0) {
+      // Stream-only ids: no stream is known from an id, so every task stream is read.
+      const files = (await this.deps.jsonlWriter.listFiles('tasks')).filter(path => path.endsWith('.jsonl'));
+      for (const id of await this.idsInStreams(files, rest)) applied.add(id);
+    }
+    return eventIds.filter((id, index) => applied.has(id) && eventIds.indexOf(id) === index);
+  }
+
   async commitEvents(events: OperationalTaskEvent[], token: WriteGuardBypass): Promise<void> {
     if (!this.bypassTokens.has(token)) throw new Error('write_guard_bypass_invalid');
     const committed: TaskEvent[] = [];
-    const batch = new Set<string>();
+    const workspaces = new Map<string, string>();
     await this.deps.sqliteCache.transaction(async () => {
-      for (const event of events) {
-        // Idempotent by event id: a retried commit never writes or applies the same event twice.
-        if (this.committedIds.has(event.id) || batch.has(event.id)) continue;
-        batch.add(event.id);
-        const workspaceId = await this.workspaceOf(event);
-        const written = await this.deps.jsonlWriter.appendPreparedEvent<TaskEvent>(taskStreamPath(workspaceId, 'task'), event);
-        await this.commitApplier.apply(written);
-        await this.deps.sqliteCache.markEventApplied(written.id);
-        committed.push(written);
+      // Whatever the cache or the stream already holds is never written or applied twice.
+      const unique = [...new Map(events.map(event => [event.id, event])).values()];
+      const applied = await this.appliedIds(unique.map(event => event.id));
+      const pending = unique.filter(event => !applied.has(event.id));
+      if (pending.length === 0) return;
+      for (const event of pending) workspaces.set(event.id, await this.workspaceOf(event));
+      const streams = new Set(pending.map(event => taskStreamPath(workspaces.get(event.id) as string, 'task')));
+      if (streams.size > 1) throw new Error('task_events_multiple_streams');
+      const [stream] = streams;
+      const inStream = await this.idsInStreams([stream], pending.map(event => event.id));
+      const fresh = pending.filter(event => !inStream.has(event.id));
+      const stamped = fresh.map(event => ({ ...event, deviceId: this.deps.jsonlWriter.getDeviceId(), timestamp: Date.now() }));
+      // The whole batch goes to the cache first and to the stream last, in one write:
+      // a failure on either side rolls the cache back and leaves nothing in the stream.
+      for (const event of stamped) {
+        await this.commitApplier.apply(event);
+        await this.deps.sqliteCache.markEventApplied(event.id);
       }
+      await this.deps.jsonlWriter.appendPreparedEvents<TaskEvent>(stream, stamped);
+      committed.push(...stamped);
     });
-    for (const id of batch) {
-      this.committedIds.add(id);
-      if (this.committedIds.size > TaskExtensionRegistry.COMMITTED_ID_CAP) {
-        const oldest = this.committedIds.values().next().value;
-        if (oldest !== undefined) this.committedIds.delete(oldest);
+    if (committed.length === 0) return;
+    this.deps.queryCache?.invalidateByType('task');
+    this.deps.queryCache?.invalidateByType('project');
+    await this.notifyBoard(committed, workspaces);
+    this.notifyApplied(committed, 'local');
+  }
+
+  private async appliedIds(ids: string[]): Promise<Set<string>> {
+    const applied = new Set<string>();
+    for (const id of ids) if (await this.deps.sqliteCache.isEventApplied(id)) applied.add(id);
+    return applied;
+  }
+
+  private async idsInStreams(paths: string[], wanted: string[]): Promise<Set<string>> {
+    const found = new Set<string>();
+    const set = new Set(wanted);
+    for (const path of paths) {
+      for (const event of await this.deps.jsonlWriter.readEvents<TaskEvent>(path)) if (set.has(event.id)) found.add(event.id);
+    }
+    return found;
+  }
+
+  private async notifyBoard(events: readonly TaskEvent[], workspaces: Map<string, string>): Promise<void> {
+    const board = this.deps.taskBoard;
+    if (!board) return;
+    for (const event of events) {
+      try {
+        const workspaceId = workspaces.get(event.id);
+        if (!workspaceId) continue;
+        const payload = await this.boardPayload(event, workspaceId);
+        if (payload) board.notify(payload);
+      } catch (error) { console.error('[TaskExtension] board notice failed:', error); }
+    }
+  }
+
+  private async boardPayload(event: TaskEvent, workspaceId: string): Promise<TaskBoardEventPayload | null> {
+    switch (event.type) {
+      case 'project_created': return { workspaceId, entity: 'project', action: 'created', projectId: event.data.id };
+      case 'project_updated': return { workspaceId, entity: 'project', action: 'updated', projectId: event.projectId };
+      case 'project_deleted': return { workspaceId, entity: 'project', action: 'deleted', projectId: event.projectId };
+      case 'task_created': return { workspaceId, entity: 'task', action: 'created', taskId: event.data.id, projectId: event.data.projectId };
+      case 'task_deleted': return { workspaceId, entity: 'task', action: 'deleted', taskId: event.taskId };
+      default: {
+        const row = await this.deps.sqliteCache.queryOne<{ projectId: string }>('SELECT projectId FROM tasks WHERE id = ?', [event.taskId]);
+        return { workspaceId, entity: 'task', action: 'updated', taskId: event.taskId, projectId: row?.projectId };
       }
     }
-    this.notifyApplied(committed, 'local');
   }
 
   // ── host-side surface (assembly, adapter, TaskService, repositories) ──
