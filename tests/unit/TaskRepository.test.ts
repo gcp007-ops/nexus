@@ -193,6 +193,13 @@ describe('TaskRepository', () => {
   // ============================================================================
 
   describe('create', () => {
+    it('marks its own task event as applied inside the write', async () => {
+      const markWrittenTaskEvent = jest.fn().mockResolvedValue(undefined);
+      const marked = new TaskRepository({ ...deps, markWrittenTaskEvent });
+      await marked.create({ projectId: 'proj-1', workspaceId: 'ws-1', title: 'T' });
+      expect(markWrittenTaskEvent).toHaveBeenCalledWith('evt-1');
+    });
+
     it('should write JSONL event and SQLite row', async () => {
       const result = await repo.create({
         projectId: 'proj-1',

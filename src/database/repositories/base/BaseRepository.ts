@@ -47,6 +47,9 @@ export interface RepositoryDependencies {
 
   /** Query cache for optimization */
   queryCache: QueryCache;
+
+  /** Marks a just-written task event as applied so reconcile does not replay it. */
+  markWrittenTaskEvent?: (eventId: string) => Promise<void>;
 }
 
 export interface DatabaseRow {
@@ -64,6 +67,7 @@ export abstract class BaseRepository<T> implements IRepository<T> {
   protected readonly sqliteCache: SQLiteCacheManager;
   protected readonly jsonlWriter: JSONLWriter;
   protected readonly queryCache: QueryCache;
+  protected readonly markWrittenTaskEvent?: (eventId: string) => Promise<void>;
 
   /**
    * SQLite table name (must be overridden by subclasses)
@@ -86,6 +90,7 @@ export abstract class BaseRepository<T> implements IRepository<T> {
     this.sqliteCache = deps.sqliteCache;
     this.jsonlWriter = deps.jsonlWriter;
     this.queryCache = deps.queryCache;
+    this.markWrittenTaskEvent = deps.markWrittenTaskEvent;
   }
 
   // ============================================================================
@@ -153,6 +158,9 @@ export abstract class BaseRepository<T> implements IRepository<T> {
   ): Promise<E> {
     try {
       const event = await this.jsonlWriter.appendEvent<E>(path, eventData);
+      if (this.markWrittenTaskEvent && path.startsWith('tasks/')) {
+        await this.markWrittenTaskEvent(event.id);
+      }
       return event;
     } catch (error) {
       console.error(`[${this.entityType}Repository] Failed to write event:`, error);

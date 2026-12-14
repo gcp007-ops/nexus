@@ -137,7 +137,8 @@ export function assembleHybridStorage(options: HybridStorageAssemblyOptions): Hy
   const deps: RepositoryDependencies = {
     jsonlWriter,
     sqliteCache,
-    queryCache
+    queryCache,
+    markWrittenTaskEvent: eventId => sqliteCache.markEventApplied(eventId)
   };
 
   // Initialize all repositories
