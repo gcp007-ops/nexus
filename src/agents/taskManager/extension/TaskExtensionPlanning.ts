@@ -17,23 +17,31 @@ import type { ProjectSnapshot, TaskMutationIntent } from './TaskExtensionPoint';
 
 type Reader = Pick<SQLiteCacheManager, 'query' | 'queryOne'>;
 
-const PROJECT_COLUMNS = 'id, workspaceId, name, description, status, created, updated, metadataJson';
-const TASK_COLUMNS = 'id, projectId, workspaceId, parentTaskId, title, description, status, priority, created, updated, completedAt, dueDate, assignee, tagsJson, metadataJson';
+/** Whole SQL rows (every column), keys in a fixed order, so the consumer picks its own hash fields. */
+function sorted<T extends Record<string, unknown>>(row: T): T {
+  return Object.fromEntries(Object.keys(row).sort().map(key => [key, row[key]])) as T;
+}
 
 export async function readSnapshot(cache: Reader, projectId: string): Promise<ProjectSnapshot> {
-  const project = await cache.queryOne<Record<string, unknown>>('SELECT ' + PROJECT_COLUMNS + ' FROM projects WHERE id = ?', [projectId]);
-  const tasks = await cache.query<Record<string, unknown>>('SELECT ' + TASK_COLUMNS + ' FROM tasks WHERE projectId = ? ORDER BY id', [projectId]);
+  const project = await cache.queryOne<Record<string, unknown>>('SELECT * FROM projects WHERE id = ?', [projectId]);
+  const tasks = await cache.query<Record<string, unknown>>('SELECT * FROM tasks WHERE projectId = ? ORDER BY id', [projectId]);
   const dependencies = await cache.query<{ taskId: string; dependsOnTaskId: string; created: number }>(
-    'SELECT d.taskId, d.dependsOnTaskId, d.created FROM task_dependencies d ' +
+    'SELECT d.* FROM task_dependencies d ' +
     'LEFT JOIN tasks t ON t.id = d.taskId LEFT JOIN tasks o ON o.id = d.dependsOnTaskId ' +
     'WHERE t.projectId = ? OR o.projectId = ? ORDER BY d.taskId, d.dependsOnTaskId', [projectId, projectId]);
   const noteLinks = await cache.query<{ taskId: string; notePath: string; linkType: string; created: number }>(
-    'SELECT l.taskId, l.notePath, l.linkType, l.created FROM task_note_links l JOIN tasks t ON t.id = l.taskId ' +
+    'SELECT l.* FROM task_note_links l JOIN tasks t ON t.id = l.taskId ' +
     'WHERE t.projectId = ? ORDER BY l.taskId, l.notePath', [projectId]);
   const externalChildren = await cache.query<{ id: string; projectId: string; parentTaskId: string }>(
     'SELECT c.id, c.projectId, c.parentTaskId FROM tasks c JOIN tasks p ON p.id = c.parentTaskId ' +
     'WHERE p.projectId = ? AND c.projectId <> ? ORDER BY c.id', [projectId, projectId]);
-  return { project, tasks, dependencies, noteLinks, externalChildren };
+  return {
+    project: project ? sorted(project) : null,
+    tasks: tasks.map(sorted),
+    dependencies: dependencies.map(sorted),
+    noteLinks: noteLinks.map(sorted),
+    externalChildren
+  };
 }
 
 /** JSONL stand-in that only records what the repositories would have written. */
