@@ -256,4 +256,34 @@ describe('TaskBoardEditCoordinator', () => {
     expect(taskService.updateTask.mock.calls[0][1].priority).toBeUndefined();
   });
 
+  it('relinks a note whose link type changed', async () => {
+    const taskService = {
+      updateTask: jest.fn().mockResolvedValue(undefined),
+      moveTask: jest.fn().mockResolvedValue(undefined),
+      unlinkNote: jest.fn().mockResolvedValue(undefined),
+      linkNote: jest.fn().mockResolvedValue(undefined)
+    };
+    const coordinator = new TaskBoardEditCoordinator({
+      app: {} as never,
+      getTaskService: () => taskService as never,
+      getProjects: () => [],
+      getTasks: () => [],
+      getEmbeddingService: () => undefined,
+      reloadBoard: jest.fn().mockResolvedValue(undefined),
+      renderBoard: jest.fn(),
+      onEditModalStateChange: jest.fn(),
+      onEditModalClose: jest.fn(),
+      toDateInputValue: () => '',
+      fromDateInputValue: () => undefined
+    });
+    const original = createTask({ noteLinks: [createLink({ notePath: 'Notes/A.md', linkType: 'reference' })] });
+    await coordinator.saveTaskChanges(original, {
+      id: 'task-1', workspaceId: 'ws-1', projectId: 'proj-1', title: 'Task one', description: '', status: 'todo',
+      priority: 'medium', dueDate: '', assignee: '', tags: '', parentTaskId: '',
+      noteLinks: [createLink({ notePath: 'Notes/A.md', linkType: 'embed' })]
+    } as never);
+    expect(taskService.unlinkNote).toHaveBeenCalledWith('task-1', 'Notes/A.md');
+    expect(taskService.linkNote).toHaveBeenCalledWith('task-1', 'Notes/A.md', 'embed');
+  });
+
 });
