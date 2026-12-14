@@ -529,7 +529,8 @@ export class ProjectsManagerView {
                 new DAGService(),
                 undefined,
                 TaskBoardEvents,
-                async () => typeof adapter.waitForQueryReady === 'function' ? adapter.waitForQueryReady() : adapter.isReady()
+                async () => typeof adapter.waitForQueryReady === 'function' ? adapter.waitForQueryReady() : adapter.isReady(),
+                adapter.taskExtension
             );
             return this.taskService;
         } catch {
