@@ -121,3 +121,52 @@ export async function purgeTaskRows(
 ): Promise<void> {
   await runAll(sqlite, TASK_OWNED_STATEMENTS, taskId);
 }
+
+/** Minimal read surface for the cascade lookups. */
+export interface TaskCascadeReader {
+  query<T>(sql: string, params?: PurgeParams): Promise<T[]>;
+}
+
+export type CascadeScope = 'task' | 'project' | 'workspace';
+
+const IN_SCOPE: Record<CascadeScope, (alias: string) => string> = {
+  task: alias => `${alias}.id = ?`,
+  project: alias => `${alias}.projectId = ?`,
+  workspace: alias => `${alias}.workspaceId = ?`
+};
+
+/**
+ * Every project OUTSIDE the scope whose rows the delete (or reparenting) of the scope touches.
+ *
+ * The purge statements above reach across projects in four ways: children of a
+ * removed task are detached, a removed task leaves its parent's child list,
+ * and dependency edges are dropped in both directions. Each one changes the
+ * other project's snapshot (`parentTaskId`, `externalChildren`, edges), so a
+ * write guard has to see those projects before anything is written.
+ *
+ * `excludeProjectId` drops the origin project, which the caller guards on its own.
+ */
+export async function projectsTouchedByCascade(
+  reader: TaskCascadeReader,
+  scope: CascadeScope,
+  id: string,
+  excludeProjectId?: string
+): Promise<string[]> {
+  const inside = IN_SCOPE[scope];
+  const queries = [
+    // Children outside the scope pointing at a task inside it (they get detached).
+    `SELECT DISTINCT c.projectId AS projectId FROM tasks c JOIN tasks p ON p.id = c.parentTaskId WHERE ${inside('p')} AND NOT (${inside('c')})`,
+    // Parents outside the scope of a task inside it (they lose a child).
+    `SELECT DISTINCT p.projectId AS projectId FROM tasks c JOIN tasks p ON p.id = c.parentTaskId WHERE ${inside('c')} AND NOT (${inside('p')})`,
+    // Dependency edges crossing the scope boundary, both directions.
+    `SELECT DISTINCT b.projectId AS projectId FROM task_dependencies d JOIN tasks a ON a.id = d.taskId JOIN tasks b ON b.id = d.dependsOnTaskId WHERE ${inside('a')} AND NOT (${inside('b')})`,
+    `SELECT DISTINCT a.projectId AS projectId FROM task_dependencies d JOIN tasks a ON a.id = d.taskId JOIN tasks b ON b.id = d.dependsOnTaskId WHERE ${inside('b')} AND NOT (${inside('a')})`
+  ];
+  const touched = new Set<string>();
+  for (const sql of queries) {
+    for (const row of await reader.query<{ projectId: string }>(sql, [id, id])) {
+      if (row.projectId && row.projectId !== excludeProjectId) touched.add(row.projectId);
+    }
+  }
+  return [...touched].sort();
+}
