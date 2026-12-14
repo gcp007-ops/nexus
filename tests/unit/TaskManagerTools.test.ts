@@ -581,7 +581,8 @@ describe('TaskManager Tools', () => {
 
       expect(intercept).toHaveBeenCalledTimes(1);
       expect(result.success).toBe(false);
-      expect(result.error).toContain('quarantined');
+      // Exact, not substring: the tool only prefixes its own label, the interceptor message is intact.
+      expect(result.error).toBe('Failed to update task: quarantined');
     });
 
     it('forwards metadata-only operations and documents them in the schema', async () => {
