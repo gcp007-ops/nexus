@@ -123,6 +123,7 @@ export class TaskRepository
     const metadataJson = data.metadata ? JSON.stringify(data.metadata) : null;
 
     await this.guardTaskProject(data.projectId);
+    if (data.parentTaskId) await this.guardOtherEnd(data.parentTaskId, data.projectId);
 
     try {
       await this.transaction(async () => {
@@ -488,11 +489,18 @@ export class TaskRepository
     return rows.map(row => this.rowToEntity(row));
   }
 
+  /** Guards the project of the task on the other end of an edge (parent or dependency) when it differs from the own project. */
+  private async guardOtherEnd(otherTaskId: string, ownProjectId: string): Promise<void> {
+    const other = await this.getById(otherTaskId);
+    if (other && other.projectId !== ownProjectId) await this.guardTaskProject(other.projectId);
+  }
+
   async addDependency(taskId: string, dependsOnTaskId: string): Promise<void> {
     try {
       const task = await this.getById(taskId);
       if (!task) throw new Error(`Task not found: ${taskId}`);
       await this.guardTaskProject(task.projectId);
+      await this.guardOtherEnd(dependsOnTaskId, task.projectId);
 
       const now = Date.now();
 
@@ -527,6 +535,7 @@ export class TaskRepository
       const task = await this.getById(taskId);
       if (!task) throw new Error(`Task not found: ${taskId}`);
       await this.guardTaskProject(task.projectId);
+      await this.guardOtherEnd(dependsOnTaskId, task.projectId);
 
       await this.transaction(async () => {
         // 1. Write event to JSONL

@@ -202,6 +202,26 @@ describe('TaskRepository', () => {
       expect(deps.sqliteCache.run).not.toHaveBeenCalled();
     });
 
+    it('also guards the project of the parent task on create', async () => {
+      const guardProject = jest.fn().mockImplementation(async (p: string) => { if (p === 'proj-2') throw new Error('parent guarded'); });
+      (deps.sqliteCache.queryOne as jest.Mock).mockResolvedValue({ ...sampleRow, id: 'parent-1', projectId: 'proj-2' });
+      const guarded = new TaskRepository({ ...deps, taskWriteHooks: { guardProject, eventWritten: jest.fn() } });
+      await expect(guarded.create({ projectId: 'proj-1', workspaceId: 'ws-1', title: 'T', parentTaskId: 'parent-1' })).rejects.toThrow('parent guarded');
+      expect(guardProject).toHaveBeenCalledWith('proj-2', 'service');
+      expect(deps.jsonlWriter.appendEvent).not.toHaveBeenCalled();
+    });
+
+    it.each(['addDependency', 'removeDependency'] as const)('%s also guards the project of the other end', async (method) => {
+      const guardProject = jest.fn().mockImplementation(async (p: string) => { if (p === 'proj-2') throw new Error('other end guarded'); });
+      (deps.sqliteCache.queryOne as jest.Mock)
+        .mockResolvedValueOnce({ ...sampleRow })
+        .mockResolvedValueOnce({ ...sampleRow, id: 'dep-1', projectId: 'proj-2' });
+      const guarded = new TaskRepository({ ...deps, taskWriteHooks: { guardProject, eventWritten: jest.fn() } });
+      await expect(guarded[method]('task-1', 'dep-1')).rejects.toThrow('other end guarded');
+      expect(guardProject).toHaveBeenCalledWith('proj-2', 'service');
+      expect(deps.jsonlWriter.appendEvent).not.toHaveBeenCalled();
+    });
+
     it('announces a written task event once, after the transaction commits', async () => {
       const order: string[] = [];
       const eventWritten = jest.fn(() => { order.push('notice'); });
