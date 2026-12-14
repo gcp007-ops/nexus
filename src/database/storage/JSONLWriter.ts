@@ -92,7 +92,7 @@ export class JSONLWriter {
   private router: StorageRouter;
   private beforeWriteHook?: JSONLWriterBeforeWriteHook;
   private readonly deviceIdStorageKey = 'claudesidian-device-id';
-  /** Ids already written by appendPreparedEvent, per stream, so a retried commit writes one line. */
+  /** Ids already written by appendPreparedEvents, per stream (this writer only; the registry checks the stream itself). */
   private readonly preparedEvents = new Map<string, Map<string, BaseStorageEvent>>();
   private static readonly PREPARED_ID_CAP = 10000;
 
@@ -346,36 +346,6 @@ export class JSONLWriter {
       console.error(`[JSONLWriter] Failed to append event to ${relativePath}:`, error);
       const message = error instanceof Error ? error.message : String(error);
       throw new Error(`Failed to append event: ${message}`);
-    }
-  }
-
-  /**
-   * Append an event whose id was minted upstream (planned elsewhere). Keeps the
-   * id so the planner recognizes its own event; stamps this device and now.
-   * Idempotent per stream: a repeated id (retry) is not written again and the
-   * event stamped the first time is returned.
-   */
-  async appendPreparedEvent<T extends BaseStorageEvent>(relativePath: string, prepared: T): Promise<T> {
-    let seen = this.preparedEvents.get(relativePath);
-    const previous = seen?.get(prepared.id);
-    if (previous) return previous as T;
-    try {
-      const event: T = { ...prepared, deviceId: this.deviceId, timestamp: Date.now() };
-      this.notifyBeforeWrite(relativePath);
-      await this.router.appendEvent(relativePath, event);
-      if (!seen) {
-        seen = new Map();
-        this.preparedEvents.set(relativePath, seen);
-      }
-      seen.set(event.id, event);
-      if (seen.size > JSONLWriter.PREPARED_ID_CAP) {
-        const oldest = seen.keys().next().value;
-        if (oldest !== undefined) seen.delete(oldest);
-      }
-      return event;
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      throw new Error('Failed to append prepared event: ' + message);
     }
   }
 

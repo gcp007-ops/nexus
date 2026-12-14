@@ -85,4 +85,28 @@ describe('emenda 16: commitEvents', () => {
     expect(queryCache.invalidateByType.mock.calls.map(c => c[0]).sort()).toEqual(['project', 'task']);
     expect(taskBoard.notify).toHaveBeenCalledWith({ workspaceId: 'w', entity: 'task', action: 'updated', taskId: 't', projectId: 'p' });
   });
+
+  it('lote com task_created seguido de vinculo e dependencia da tarefa nova resolve o stream em ordem', async () => {
+    const cache = new RealCache(); const writer = recordingWriter(); await cache.seed();
+    const registry = build(cache, writer); registry.registerWriteGuard(async () => undefined);
+    const planned = await registry.planMutation({ kind: 'createTask', workspaceId: 'w', projectId: 'p', payload: { title: 'nova', linkedNotes: ['N.md'], dependsOn: ['u'] }, requestId: 'rc' });
+    expect(planned.events.map(e => e.type)).toEqual(['task_created', 'task_dependency_added', 'task_note_linked']);
+    await registry.commitEvents(planned.events, registry.issueWriteGuardBypass());
+    expect(writer.lines.map(l => l.event.type)).toEqual(['task_created', 'task_dependency_added', 'task_note_linked']);
+    expect(await cache.query('SELECT * FROM task_dependencies WHERE dependsOnTaskId = ?', ['u'])).toHaveLength(1);
+    expect(await cache.query('SELECT * FROM task_note_links WHERE notePath = ?', ['N.md'])).toHaveLength(1);
+  });
+
+  it('id que esta no stream mas nao no cache e aplicado ao cache sem nova linha', async () => {
+    const cache = new RealCache(); const writer = recordingWriter(); await cache.seed();
+    const first = build(cache, writer); first.registerWriteGuard(async () => undefined);
+    const { events } = await plan(first, { title: 'do stream' });
+    // append deu certo, o COMMIT do cache nao: o stream tem o evento, o cache nao.
+    writer.lines.push({ path: 'tasks/tasks_w.jsonl', event: { ...events[0], deviceId: 'dev', timestamp: 4242 } as never });
+    const registry = build(cache, writer); registry.registerWriteGuard(async () => undefined);
+    await registry.commitEvents(events, registry.issueWriteGuardBypass());
+    expect(writer.lines).toHaveLength(1);
+    expect((await cache.queryOne<{ title: string }>("SELECT title FROM tasks WHERE id='t'"))?.title).toBe('do stream');
+    expect(await cache.isEventApplied(events[0].id)).toBe(true);
+  });
 });

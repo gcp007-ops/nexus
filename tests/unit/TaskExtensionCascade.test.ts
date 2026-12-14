@@ -33,6 +33,7 @@ describe('emenda 13: cascata entre projetos passa pelo guard', () => {
   it('deleteTask e deleteProject recusam quando existe aresta de dependencia para o projeto guardado', async () => {
     const { cache, writer, registry, service } = await setup();
     await cache.run("INSERT INTO task_dependencies VALUES ('x','t',5)");
+    await cache.run("INSERT INTO task_dependencies VALUES ('u','x',6)");
     guardQ(registry);
     const before = cache.dump();
     await expect(service.deleteTask('t')).rejects.toThrow('guarded q');
