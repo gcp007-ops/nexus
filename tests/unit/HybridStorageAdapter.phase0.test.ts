@@ -494,6 +494,7 @@ describe('HybridStorageAdapter (Phase 0 characterization)', () => {
       jsonlWriter: { setBeforeWriteHook: jest.Mock };
       queryCache: { clear: jest.Mock };
       sqliteCache: { close: jest.Mock };
+      taskExtension: { emitLifecycle: jest.Mock };
     };
 
     async function makeHarness(initialized = true): Promise<CloseHarness> {
@@ -505,6 +506,7 @@ describe('HybridStorageAdapter (Phase 0 characterization)', () => {
       adapter.jsonlWriter = { setBeforeWriteHook: jest.fn() };
       adapter.queryCache = { clear: jest.fn() };
       adapter.sqliteCache = { close: jest.fn().mockResolvedValue(undefined) };
+      adapter.taskExtension = { emitLifecycle: jest.fn() };
       return adapter;
     }
 

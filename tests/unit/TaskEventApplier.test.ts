@@ -109,4 +109,19 @@ describe('TaskEventApplier legacy note paths', () => {
     );
     expect(sqlite.runs).toEqual([]);
   });
+
+describe('TaskEventApplier onApplied observer', () => {
+  it('notifies once per applied event, after the cache write', async () => {
+    const sqlite = new StrictSQLiteCache();
+    const applier = new TaskEventApplier(sqlite);
+    const seen: Array<{ id: string; writes: number }> = [];
+    applier.onApplied = event => seen.push({ id: event.id, writes: sqlite.runs.length });
+    const event = {
+      id: 'obs-1', type: 'task_note_unlinked', deviceId: 'd', timestamp: 1, taskId: 'task-1', notePath: 'N.md'
+    } as unknown as TaskEvent;
+    await applier.apply(event);
+    expect(seen).toEqual([{ id: 'obs-1', writes: 1 }]);
+  });
+});
+
 });

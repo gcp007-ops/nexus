@@ -226,6 +226,24 @@ describe('permanent workspace delete removes everything the workspace owns', () 
       ] as never);
     }
 
+    it('refuses before the tombstone when the extension guards one of its projects', async () => {
+      const { jsonlWriter, vaultEventStore, deps, cache, tablesTouchedBy } = build();
+      await seedStreams(jsonlWriter);
+      cache.query.mockImplementation(async (sql: string) => (/FROM projects WHERE workspaceId/i.test(sql) ? [{ id: 'proj-1' }] : []) as never);
+      const guardProject = jest.fn(async (projectId: string, origin: string) => {
+        if (projectId === 'proj-1' && origin === 'cascade') throw new Error('project proj-1 is guarded');
+      });
+      const appendSpy = jest.spyOn(jsonlWriter, 'appendEvent');
+
+      await expect(new WorkspaceRepository({ ...deps, taskWriteHooks: { guardProject, eventWritten: jest.fn() } }).delete(WS))
+        .rejects.toThrow('project proj-1 is guarded');
+
+      expect(guardProject).toHaveBeenCalledWith('proj-1', 'cascade');
+      expect(appendSpy).not.toHaveBeenCalled();
+      expect(await vaultEventStore.listFiles('tasks')).toContain('tasks/tasks_' + WS + '.jsonl');
+      expect(tablesTouchedBy('DELETE')).toEqual([]);
+    });
+
     it('removes BOTH owned streams, not just the workspace stream', async () => {
       const { jsonlWriter, vaultEventStore, deps } = build();
       await seedStreams(jsonlWriter);
