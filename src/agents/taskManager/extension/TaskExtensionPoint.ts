@@ -111,7 +111,8 @@ export class TaskExtensionRegistry implements NexusTaskExtensionPoint, TaskWrite
   }
 
   readProjectSnapshot(projectId: string): Promise<ProjectSnapshot> {
-    return readSnapshot(this.deps.sqliteCache, projectId);
+    // Quiescent read: waits for an open transaction instead of seeing rows it may roll back.
+    return this.deps.sqliteCache.exclusive(() => readSnapshot(this.deps.sqliteCache, projectId));
   }
 
   planMutation(intent: TaskMutationIntent): Promise<{ events: OperationalTaskEvent[]; after: ProjectSnapshot }> {

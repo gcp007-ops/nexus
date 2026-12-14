@@ -38,3 +38,45 @@ describe('emenda 17: moveTask leva o projeto de destino', () => {
     expect(intents[1].payload.targetProjectId).toBe('p');
   });
 });
+
+describe('emenda 15: leitura consistente', () => {
+  async function pendingWrite(cache: { transaction<T>(fn: () => Promise<T>): Promise<T>; run(sql: string, p?: unknown[]): Promise<unknown> }) {
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    let entered!: () => void;
+    const inside = new Promise<void>(resolve => { entered = resolve; });
+    const tx = cache.transaction(async () => {
+      await cache.run("INSERT INTO tasks(id,projectId,workspaceId,title,status,priority,created,updated) VALUES ('fantasma','p','w','f','todo','medium',1,1)");
+      entered();
+      await gate;
+      throw new Error('rollback');
+    }).catch(() => undefined);
+    await inside;
+    return { release, tx };
+  }
+
+  it('readProjectSnapshot espera a transacao aberta e nao ve linhas revertidas', async () => {
+    const { cache, registry } = await setup();
+    const { release, tx } = await pendingWrite(cache);
+    let resolved = false;
+    const snapshot = registry.readProjectSnapshot('p').then(value => { resolved = true; return value; });
+    await new Promise(resolve => setTimeout(resolve, 20));
+    expect(resolved).toBe(false);
+    release();
+    await tx;
+    expect((await snapshot).tasks.map(t => t.id)).toEqual(['t', 'u']);
+  });
+
+  it('planMutation clona so depois da transacao aberta e sem a linha revertida', async () => {
+    const { cache, registry } = await setup();
+    const { release, tx } = await pendingWrite(cache);
+    let resolved = false;
+    const plan = registry.planMutation({ kind: 'updateTask', workspaceId: 'w', projectId: 'p', entityId: 't', payload: { title: 'x' }, requestId: 'r' }).then(value => { resolved = true; return value; });
+    await new Promise(resolve => setTimeout(resolve, 20));
+    expect(resolved).toBe(false);
+    release();
+    await tx;
+    expect((await plan).after.tasks.map(t => t.id)).toEqual(['t', 'u']);
+  });
+
+});

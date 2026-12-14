@@ -24,6 +24,7 @@ export class RealCache {
   queryOne<T>(sql: string, p: unknown[] = []): Promise<T | null> { return Promise.resolve((this.db.prepare(sql).get(...p) as T | undefined) ?? null); }
   run(sql: string, p: unknown[] = []): Promise<unknown> { return Promise.resolve(this.db.prepare(sql).run(...p)); }
   transaction<T>(fn: () => Promise<T>): Promise<T> { return this.serial.run(async () => this.db.exec('BEGIN'), async () => this.db.exec('COMMIT'), async () => this.db.exec('ROLLBACK'), fn); }
+  exclusive<T>(fn: () => Promise<T>): Promise<T> { return this.serial.exclusive(fn); }
   async markEventApplied(id: string): Promise<void> { await this.run('INSERT OR IGNORE INTO applied_events VALUES (?)', [id]); }
   createPlanningClone(): { cache: SQLiteCacheManager; dispose(): void } {
     const clone = new RealCache();
