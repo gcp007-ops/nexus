@@ -509,6 +509,17 @@ export const CORE_SERVICE_DEFINITIONS: ServiceDefinition[] = [
         })
     },
 
+    // Generic task extension point (nexus-task-extension/v1). Instantiated eagerly by
+    // ServiceRegistrar so plugin.getServiceIfReady('taskExtensionPoint') finds it.
+    {
+        name: 'taskExtensionPoint',
+        dependencies: ['hybridStorageAdapter'],
+        create: defineService(async (context) => {
+            const adapter = await context.serviceManager.getService<{ taskExtension?: unknown } | null>('hybridStorageAdapter');
+            return adapter?.taskExtension ?? null;
+        })
+    },
+
     // Conversation service for chat storage
     {
         name: 'conversationService',

@@ -180,6 +180,7 @@ export class ServiceRegistrar {
             // Now initialize business services
             await this.context.serviceManager.getService('defaultWorkspaceManager');
             await this.context.serviceManager.getService('agentManager');
+            await this.context.serviceManager.getService('taskExtensionPoint');
             await this.context.serviceManager.getService('llmService');
             await this.context.serviceManager.getService('toolCallTraceService');
             await this.context.serviceManager.getService('conversationService');
