@@ -16,6 +16,7 @@ import {
 import { RequestRouter } from '../../handlers/RequestRouter';
 import { parseJsonArrays } from '../../utils/jsonUtils';
 import { logger } from '../../utils/logger';
+import { generateUUID } from '../../utils/uuid';
 
 // MCP SDK result types for handler return values
 type MCPResult = ServerResult | Record<string, unknown>;
@@ -33,6 +34,8 @@ interface ToolCallRequestLike {
  * Follows SRP by focusing only on handler setup operations
  */
 export class RequestHandlerFactory {
+    private readonly connectionId = generateUUID();
+
     constructor(
         private server: MCPSDKServer,
         private requestRouter: RequestRouter,
@@ -167,6 +170,7 @@ export class RequestHandlerFactory {
         return await this.requestRouter.handleRequest('tools/call', {
             ...request,
             clientName: this.resolveClientName(),
+            connectionId: this.connectionId,
             params: {
                 ...request.params,
                 arguments: parsedArgs

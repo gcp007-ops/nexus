@@ -24,3 +24,6 @@ export function acceptsToolRuntimeContext(tool: unknown): tool is ToolRuntimeCon
     && tool !== null
     && (tool as { acceptsToolRuntimeContext?: unknown }).acceptsToolRuntimeContext === true;
 }
+
+/** Transport-owned scope passed to useTools outside the wire-level argument schema. */
+export const MCP_EXECUTOR_SCOPE = Symbol('nexus.mcpExecutorScope');

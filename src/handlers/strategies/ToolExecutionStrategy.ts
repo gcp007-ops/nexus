@@ -6,6 +6,7 @@ import { SessionContextManager } from '../../services/SessionContextManager';
 import { isWorkspaceSelectionOnlyCommand } from '../../agents/toolManager/services/ToolCliNormalizer';
 import { logger } from '../../utils/logger';
 import { getErrorMessage } from '../../utils/errorUtils';
+import { MCP_EXECUTOR_SCOPE } from '../../types/tools/ToolRuntimeContext';
 
 /** Callback type for tool response handling */
 type ToolResponseCallback = (
@@ -46,6 +47,7 @@ interface ToolExecutionRequest {
     };
     /** Attached by RequestHandlerFactory from the connection's initialize handshake. */
     clientName?: string;
+    connectionId?: string;
 }
 
 /** The envelope fields processSession reads and rewrites. */
@@ -301,6 +303,7 @@ export class ToolExecutionStrategy implements IRequestStrategy<ToolExecutionRequ
             sessionId: sessionInfo.sessionId,
             fullToolName,
             clientName: request.clientName,
+            connectionId: request.connectionId,
             sessionContextManager: this.sessionContextManager,
             sessionInfo: {
                 ...sessionInfo,
@@ -678,6 +681,13 @@ export class ToolExecutionStrategy implements IRequestStrategy<ToolExecutionRequ
 
     private async executeTool(context: IRequestContext, processedParams: EnhancedToolParams): Promise<ToolExecutionResult> {
         const agent = this.getAgent(context.agentName);
+        if (context.agentName === TOOL_MANAGER_AGENT && context.tool === USE_TOOLS) {
+            // Each CLI command opens a new socket. Its remembered session remains stable
+            // across commands. Other MCP clients retain their own connection scope.
+            const scope = context.clientName === CLI_CLIENT_NAME ? 'cli'
+                : context.connectionId ? `connection:${context.connectionId}` : undefined;
+            if (scope) Object.defineProperty(processedParams, MCP_EXECUTOR_SCOPE, { value: scope });
+        }
         const result = await this.dependencies.toolExecutionService.executeAgent(
             agent,
             context.tool,
