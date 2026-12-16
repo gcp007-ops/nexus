@@ -1,8 +1,7 @@
 /**
  * Location: src/agents/taskManager/extension/TaskExtensionPoint.ts
  * Purpose: Generic extension point over task mutations (protocol nexus-task-extension/v1).
- * Knows nothing about who consumes it. Without a registered interceptor or guard,
- * every task path behaves exactly as upstream.
+ * Vaults without an explicit guard requirement retain upstream behaviour.
  */
 import type { TaskEvent, BaseStorageEvent } from '../../../database/interfaces/StorageEvents';
 import type { JSONLWriter } from '../../../database/storage/JSONLWriter';
@@ -85,6 +84,8 @@ export class TaskExtensionRegistry implements NexusTaskExtensionPoint, TaskWrite
     queryCache?: Pick<QueryCache, 'invalidateByType'>;
     /** After a commit the task board is told what changed. */
     taskBoard?: TaskBoardNotifier;
+    writeGuardRequired?: () => boolean;
+    requestWriteGuard?: () => void;
   }) {
     // Private applier with no observer: commitEvents notifies once, as 'local'.
     this.commitApplier = new TaskEventApplier(deps.sqliteCache);
@@ -222,7 +223,16 @@ export class TaskExtensionRegistry implements NexusTaskExtensionPoint, TaskWrite
 
   // ── host-side surface (assembly, adapter, TaskService, repositories) ──
 
+  // A new registry is usable before the host's next poll. Ask for a synchronous
+  // reattachment before selecting the legacy path. Reads and sync do not wait.
+  private ensureWriteGuard(): void {
+    if (this.guard || !this.deps.writeGuardRequired?.()) return;
+    this.deps.requestWriteGuard?.();
+    if (!this.guard) throw new Error('authority_unavailable');
+  }
+
   async intercept(intent: TaskMutationIntent): Promise<InterceptResult> {
+    this.ensureWriteGuard();
     for (const fn of [...this.interceptors]) {
       const result = await fn(intent);
       if (result.handled) return result;
@@ -230,9 +240,13 @@ export class TaskExtensionRegistry implements NexusTaskExtensionPoint, TaskWrite
     return { handled: false };
   }
 
-  hasInterceptors(): boolean { return this.interceptors.length > 0; }
+  hasInterceptors(): boolean {
+    this.ensureWriteGuard();
+    return this.interceptors.length > 0;
+  }
 
   async guardProject(projectId: string, origin: WriteGuardOrigin): Promise<void> {
+    this.ensureWriteGuard();
     if (this.guard) await this.guard(projectId, origin);
   }
 
