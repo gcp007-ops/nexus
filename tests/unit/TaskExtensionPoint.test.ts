@@ -26,6 +26,17 @@ describe('TaskExtensionRegistry', () => {
     expect(plan.after.dependencies).toEqual([expect.objectContaining({ taskId: 't', dependsOnTaskId: 'u' })]);
   });
 
+  it('readProjectSnapshot returns whole rows with keys in a fixed order', async () => {
+    const { cache, registry } = setup();
+    await cache.seed();
+    await cache.run("INSERT INTO task_dependencies VALUES ('t','u',9)");
+    const snapshot = await registry.readProjectSnapshot('p');
+    expect(Object.keys(snapshot.project ?? {})).toEqual(['created', 'description', 'id', 'metadataJson', 'name', 'status', 'updated', 'workspaceId']);
+    expect(Object.keys(snapshot.tasks[0])).toEqual([...Object.keys(snapshot.tasks[0])].sort());
+    expect(snapshot.tasks.map(t => t.id)).toEqual(['t', 'u']);
+    expect(snapshot.dependencies).toEqual([{ created: 9, dependsOnTaskId: 'u', taskId: 't' }]);
+  });
+
   it('commitEvents with a bypass skips interceptors, writes JSONL and keeps planned ids', async () => {
     const { cache, writer, registry } = setup();
     await cache.seed();
