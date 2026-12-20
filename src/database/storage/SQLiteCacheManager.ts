@@ -767,6 +767,15 @@ export class SQLiteCacheManager implements IStorageBackend, ISQLiteCacheManager 
     );
   }
 
+  /**
+   * Run `fn` with no transaction open and none able to start until it ends, so a
+   * read never sees rows another transaction may still roll back. Not reentrant:
+   * `fn` must not open a transaction or call `exclusive` itself.
+   */
+  exclusive<T>(fn: () => Promise<T>): Promise<T> {
+    return this.transactionCoordinator.exclusive(fn);
+  }
+
   // ==================== Higher-level query methods ====================
 
   /**
