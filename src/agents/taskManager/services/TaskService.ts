@@ -27,6 +27,9 @@ import {
   TaskNoteLink,
   LinkedNoteInput
 } from '../types';
+import type { UpdateTaskParameters } from '../types';
+import type { TaskExtensionRegistry, TaskMutationIntent, TaskMutationKind } from '../extension/TaskExtensionPoint';
+import { generateUUID as generateRequestId } from '../../../utils/uuid';
 import type { IProjectRepository, ProjectMetadata } from '../../../database/repositories/interfaces/IProjectRepository';
 import type {
   ITaskRepository,
@@ -88,8 +91,14 @@ function normalizeLinkedNote(link: LinkedNoteInput): { notePath: string; linkTyp
   return { notePath: link.notePath, linkType: link.linkType ?? 'reference' };
 }
 
+/** Whole update delta (fields, dependencies, note links) as one mutation. requestId lets the caller keep retries idempotent. */
+export type TaskUpdateMutation = UpdateTaskData
+  & Pick<UpdateTaskParameters, 'taskId' | 'addDependencies' | 'removeDependencies' | 'addNoteLinks' | 'removeNoteLinks'>
+  & { requestId?: string };
+
 export class TaskService {
   private resolveWorkspace: WorkspaceResolver | null;
+  private compoundDepth = 0;
 
   constructor(
     private projectRepo: IProjectRepository,
@@ -97,7 +106,8 @@ export class TaskService {
     private dagService: IDAGService,
     resolveWorkspace?: WorkspaceResolver,
     private taskBoardNotifier?: TaskBoardNotifier,
-    private waitForQueryReady?: TaskQueryReadyWaiter
+    private waitForQueryReady?: TaskQueryReadyWaiter,
+    private extension?: TaskExtensionRegistry
   ) {
     this.resolveWorkspace = resolveWorkspace ?? null;
   }
@@ -149,6 +159,17 @@ export class TaskService {
     }
 
     return null;
+  }
+
+  /**
+   * Offers the whole mutation to registered interceptors; returns the handled entity id or null.
+   * An interceptor error propagates untouched (not captured, not re-wrapped).
+   */
+  private async offer(kind: TaskMutationKind, workspaceId: string, projectId: string, entityId: string | undefined, payload: Record<string, unknown>, requestId?: string): Promise<string | null> {
+    if (!this.extension?.hasInterceptors() || this.compoundDepth > 0) return null;
+    const intent: TaskMutationIntent = { kind, workspaceId, projectId, entityId, payload, requestId: requestId ?? generateRequestId() };
+    const result = await this.extension.intercept(intent);
+    return result.handled ? result.entityId : null;
   }
 
   private async resolveTaskId(rawTaskId: string): Promise<string> {
@@ -207,13 +228,15 @@ export class TaskService {
     });
   }
 
-  async updateProject(projectId: string, data: UpdateProjectData): Promise<void> {
+  async updateProject(projectId: string, data: UpdateProjectData, requestId?: string): Promise<void> {
     await this.ensureQueryReady();
 
     const project = await this.projectRepo.getById(projectId);
     if (!project) {
       throw new Error(`Project "${projectId}" not found`);
     }
+
+    if (await this.offer('updateProject', project.workspaceId, projectId, projectId, { ...data }, requestId)) return;
 
     const metadataTriviallyEmpty = isMetadataUpdateTriviallyEmpty(data);
     const hasOrdinaryUpdate = data.name !== undefined
@@ -241,13 +264,15 @@ export class TaskService {
     });
   }
 
-  async archiveProject(projectId: string): Promise<void> {
+  async archiveProject(projectId: string, requestId?: string): Promise<void> {
     await this.ensureQueryReady();
 
     const project = await this.projectRepo.getById(projectId);
     if (!project) {
       throw new Error(`Project "${projectId}" not found`);
     }
+
+    if (await this.offer('archiveProject', project.workspaceId, projectId, projectId, {}, requestId)) return;
 
     await this.projectRepo.update(projectId, {
       status: 'archived'
@@ -261,13 +286,15 @@ export class TaskService {
     });
   }
 
-  async deleteProject(projectId: string): Promise<void> {
+  async deleteProject(projectId: string, requestId?: string): Promise<void> {
     await this.ensureQueryReady();
 
     const project = await this.projectRepo.getById(projectId);
     if (!project) {
       throw new Error(`Project "${projectId}" not found`);
     }
+
+    if (await this.offer('deleteProject', project.workspaceId, projectId, projectId, {}, requestId)) return;
 
     await this.projectRepo.delete(projectId);
 
@@ -283,7 +310,7 @@ export class TaskService {
   // Tasks
   // ────────────────────────────────────────────────────────────────
 
-  async createTask(projectId: string, data: CreateTaskData): Promise<string> {
+  async createTask(projectId: string, data: CreateTaskData, requestId?: string): Promise<string> {
     await this.ensureQueryReady();
 
     // Verify project exists
@@ -291,6 +318,9 @@ export class TaskService {
     if (!project) {
       throw new Error(`Project "${projectId}" not found`);
     }
+
+    const handledId = await this.offer('createTask', project.workspaceId, projectId, undefined, { ...data }, requestId);
+    if (handledId) return handledId;
 
     // Verify parent task exists if specified
     let parentTaskId: string | undefined;
@@ -400,7 +430,7 @@ export class TaskService {
     });
   }
 
-  async updateTask(taskId: string, data: UpdateTaskData): Promise<void> {
+  async updateTask(taskId: string, data: UpdateTaskData, requestId?: string): Promise<void> {
     await this.ensureQueryReady();
 
     const task = await this.resolveTask(taskId);
@@ -408,6 +438,8 @@ export class TaskService {
       throw new Error(`Task "${taskId}" not found`);
     }
     taskId = task.id;
+
+    if (await this.offer('updateTask', task.workspaceId, task.projectId, taskId, { ...data }, requestId)) return;
 
     const metadataTriviallyEmpty = isMetadataUpdateTriviallyEmpty(data);
 
@@ -447,7 +479,32 @@ export class TaskService {
     });
   }
 
-  async moveTask(taskId: string, target: { projectId?: string; parentTaskId?: string | null }): Promise<void> {
+  /**
+   * Whole update delta (fields + dependencies + note links) as ONE mutation.
+   * Interceptors see it once; unhandled, the legacy sequence runs with the
+   * inner per-step interception suppressed. Optional requestId makes a retry idempotent end to end.
+   */
+  async updateTaskCompound(params: TaskUpdateMutation): Promise<void> {
+    await this.ensureQueryReady();
+    const task = await this.resolveTask(params.taskId);
+    if (!task) throw new Error('Task "' + params.taskId + '" not found');
+    const { taskId: _ignored, requestId, addDependencies, removeDependencies, addNoteLinks, removeNoteLinks, ...fields } = params;
+    if (await this.offer('updateTask', task.workspaceId, task.projectId, task.id, { ...fields, addDependencies, removeDependencies, addNoteLinks, removeNoteLinks, taskId: task.id }, requestId)) return;
+    const hasFieldUpdates = Object.values(fields).some(value => value !== undefined);
+    this.compoundDepth++;
+    try {
+      if (hasFieldUpdates) await this.updateTask(task.id, fields);
+      for (const depId of addDependencies ?? []) await this.addDependency(task.id, depId);
+      for (const depId of removeDependencies ?? []) await this.removeDependency(task.id, depId);
+      // Removals before additions, so a path in both is a relink (addNoteLink is INSERT OR IGNORE).
+      for (const notePath of removeNoteLinks ?? []) await this.unlinkNote(task.id, notePath);
+      for (const link of addNoteLinks ?? []) await this.linkNote(task.id, link.notePath, link.linkType ?? 'reference');
+    } finally {
+      this.compoundDepth--;
+    }
+  }
+
+  async moveTask(taskId: string, target: { projectId?: string; parentTaskId?: string | null }, requestId?: string): Promise<void> {
     await this.ensureQueryReady();
 
     const task = await this.resolveTask(taskId);
@@ -455,6 +512,8 @@ export class TaskService {
       throw new Error(`Task "${taskId}" not found`);
     }
     taskId = task.id;
+
+    if (await this.offer('moveTask', task.workspaceId, task.projectId, taskId, { ...target }, requestId)) return;
 
     const updateData: RepositoryUpdateTaskData = {};
 
@@ -499,7 +558,7 @@ export class TaskService {
     });
   }
 
-  async deleteTask(taskId: string): Promise<void> {
+  async deleteTask(taskId: string, requestId?: string): Promise<void> {
     await this.ensureQueryReady();
 
     const task = await this.resolveTask(taskId);
@@ -507,6 +566,8 @@ export class TaskService {
       throw new Error(`Task "${taskId}" not found`);
     }
     taskId = task.id;
+
+    if (await this.offer('deleteTask', task.workspaceId, task.projectId, taskId, {}, requestId)) return;
 
     await this.taskRepo.delete(taskId);
 
@@ -523,12 +584,14 @@ export class TaskService {
   // Dependencies
   // ────────────────────────────────────────────────────────────────
 
-  async addDependency(taskId: string, dependsOnTaskId: string): Promise<void> {
+  async addDependency(taskId: string, dependsOnTaskId: string, requestId?: string): Promise<void> {
     await this.ensureQueryReady();
 
     const task = await this.resolveTask(taskId);
     if (!task) throw new Error(`Task "${taskId}" not found`);
     taskId = task.id;
+
+    if (await this.offer('addDependency', task.workspaceId, task.projectId, taskId, { dependsOnTaskId }, requestId)) return;
 
     const depTask = await this.resolveTask(dependsOnTaskId);
     if (!depTask) throw new Error(`Dependency task "${dependsOnTaskId}" not found`);
@@ -547,8 +610,13 @@ export class TaskService {
     await this.taskRepo.addDependency(taskId, dependsOnTaskId);
   }
 
-  async removeDependency(taskId: string, dependsOnTaskId: string): Promise<void> {
+  async removeDependency(taskId: string, dependsOnTaskId: string, requestId?: string): Promise<void> {
     await this.ensureQueryReady();
+
+    if (this.extension?.hasInterceptors()) {
+      const task = await this.resolveTask(taskId);
+      if (task && await this.offer('removeDependency', task.workspaceId, task.projectId, taskId, { dependsOnTaskId }, requestId)) return;
+    }
 
     taskId = await this.resolveTaskId(taskId);
     dependsOnTaskId = await this.resolveTaskId(dependsOnTaskId);
@@ -694,12 +762,14 @@ export class TaskService {
   // Note Links
   // ────────────────────────────────────────────────────────────────
 
-  async linkNote(taskId: string, notePath: string, linkType: LinkType): Promise<void> {
+  async linkNote(taskId: string, notePath: string, linkType: LinkType, requestId?: string): Promise<void> {
     await this.ensureQueryReady();
 
     const task = await this.resolveTask(taskId);
     if (!task) throw new Error(`Task "${taskId}" not found`);
     taskId = task.id;
+
+    if (await this.offer('linkNote', task.workspaceId, task.projectId, taskId, { notePath, linkType }, requestId)) return;
 
     await this.taskRepo.addNoteLink(taskId, notePath, linkType);
 
@@ -712,11 +782,12 @@ export class TaskService {
     });
   }
 
-  async unlinkNote(taskId: string, notePath: string): Promise<void> {
+  async unlinkNote(taskId: string, notePath: string, requestId?: string): Promise<void> {
     await this.ensureQueryReady();
 
     const task = await this.resolveTask(taskId);
     taskId = task?.id ?? taskId;
+    if (task && await this.offer('unlinkNote', task.workspaceId, task.projectId, taskId, { notePath }, requestId)) return;
     await this.taskRepo.removeNoteLink(taskId, notePath);
 
     if (task) {
