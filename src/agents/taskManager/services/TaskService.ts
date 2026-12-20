@@ -514,7 +514,7 @@ export class TaskService {
     }
     taskId = task.id;
 
-    if (await this.offer('moveTask', task.workspaceId, task.projectId, taskId, { ...target }, requestId)) return;
+    if (await this.offer('moveTask', task.workspaceId, task.projectId, taskId, { ...target, targetProjectId: target.projectId ?? task.projectId }, requestId)) return;
 
     const updateData: RepositoryUpdateTaskData = {};
 
