@@ -114,4 +114,19 @@ describe('JSONLWriter', () => {
     expect((await writer.readEvents('tasks/tasks_ws-1.jsonl')).filter(e => (e as { id: string }).id === 'planned-1')).toHaveLength(1);
   });
 
+  it('appendPreparedEvents writes the stamped batch whole and skips ids it already wrote', async () => {
+    const { app } = createMockApp({ withLocalStorage: true });
+    const vaultEventStore = new VaultEventStore({
+      app,
+      resolution: { resolvedPath: 'Assistant data', dataPath: 'Assistant data/data', maxShardBytes: 4096 }
+    });
+    const writer = new JSONLWriter({ app, basePath: '.nexus', readBasePaths: ['.nexus'], vaultEventStore });
+    const mk = (id: string) => ({ id, type: 'task_deleted', taskId: id, deviceId: 'dev-x', timestamp: 7 });
+    await writer.appendPreparedEvents('tasks/tasks_ws-1.jsonl', [mk('b-1'), mk('b-2')] as never);
+    await writer.appendPreparedEvents('tasks/tasks_ws-1.jsonl', [mk('b-2'), mk('b-3')] as never);
+    const events = (await writer.readEvents('tasks/tasks_ws-1.jsonl')) as Array<{ id: string; deviceId: string }>;
+    expect(events.map(e => e.id).sort()).toEqual(['b-1', 'b-2', 'b-3']);
+    expect(events.every(e => e.deviceId === 'dev-x')).toBe(true);
+  });
+
 });
