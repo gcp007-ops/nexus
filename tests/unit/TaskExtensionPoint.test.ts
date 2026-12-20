@@ -105,3 +105,48 @@ describe('TaskExtensionRegistry', () => {
   });
 
 });
+
+describe('write guard on first use after reload', () => {
+  function reloaded(required: () => boolean, request: () => void) {
+    return new TaskExtensionRegistry({
+      sqliteCache: new RealCache() as unknown as SQLiteCacheManager,
+      jsonlWriter: recordingWriter() as unknown as JSONLWriter,
+      writeGuardRequired: required, requestWriteGuard: request,
+    });
+  }
+
+  it('refuses service writes, direct writes and cascades while the required guard is absent', async () => {
+    const ext = reloaded(() => true, () => undefined);
+    expect(() => ext.hasInterceptors()).toThrow('authority_unavailable');
+    await expect(ext.guardProject('p', 'service')).rejects.toThrow('authority_unavailable');
+    await expect(ext.guardProject('p', 'cascade')).rejects.toThrow('authority_unavailable');
+    await expect(ext.intercept({ kind: 'createTask', requestId: 'req', workspaceId: 'w', projectId: 'p', payload: {} })).rejects.toThrow('authority_unavailable');
+  });
+
+  it('lets the owner reconnect synchronously and checks the very first project', async () => {
+    const request = jest.fn(() => {
+      ext.registerWriteGuard(async id => { if (id === 'protected') throw Error('authority_unavailable'); });
+      ext.registerMutationInterceptor(async () => ({ handled: false }));
+    });
+    const ext = reloaded(() => true, request);
+    await expect(ext.guardProject('protected', 'service')).rejects.toThrow('authority_unavailable');
+    await expect(ext.guardProject('free', 'service')).resolves.toBeUndefined();
+    expect(ext.hasInterceptors()).toBe(true);
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps independent vaults working and notices when a guard is detached', async () => {
+    let required = false;
+    const request = jest.fn();
+    const ext = reloaded(() => required, request);
+    expect(ext.hasInterceptors()).toBe(false);
+    await ext.guardProject('free', 'service');
+    expect(request).not.toHaveBeenCalled();
+    required = true;
+    const remove = ext.registerWriteGuard(async () => undefined);
+    remove();
+    await expect(ext.guardProject('p', 'migration')).rejects.toThrow('authority_unavailable');
+    required = false;
+    await ext.guardProject('free', 'service');
+  });
+});
