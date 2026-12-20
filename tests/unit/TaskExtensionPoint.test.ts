@@ -72,7 +72,21 @@ describe('TaskExtensionRegistry', () => {
     registry.onTaskEventsApplied((_e, origin) => seen.push(origin));
     await registry.duringRebuild(async () => { registry.notifyApplied([{ id: 'e', type: 'task_deleted' } as never], 'sync'); });
     expect(seen).toEqual([]);
-    expect(states).toEqual(['ready', 'ready']);
+    expect(states).toEqual(['ready', 'closing', 'ready']);
+  });
+
+  it('announces closing at the start of a full rebuild and ready at the end', async () => {
+    const { registry } = setup();
+    registry.emitLifecycle('ready');
+    const states: string[] = [];
+    registry.onStorageLifecycle(s => states.push(s));
+    await Promise.resolve();
+    states.length = 0;
+    await registry.duringRebuild(async () => {
+      await registry.duringRebuild(async () => { states.push('inner'); });
+      states.push('body');
+    });
+    expect(states).toEqual(['closing', 'inner', 'body', 'ready']);
   });
 
   it('commitEvents is idempotent by event id: the same planned event is written once', async () => {
