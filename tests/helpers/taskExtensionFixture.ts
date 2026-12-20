@@ -25,6 +25,7 @@ export class RealCache {
   run(sql: string, p: unknown[] = []): Promise<unknown> { return Promise.resolve(this.db.prepare(sql).run(...p)); }
   transaction<T>(fn: () => Promise<T>): Promise<T> { return this.serial.run(async () => this.db.exec('BEGIN'), async () => this.db.exec('COMMIT'), async () => this.db.exec('ROLLBACK'), fn); }
   exclusive<T>(fn: () => Promise<T>): Promise<T> { return this.serial.exclusive(fn); }
+  async isEventApplied(id: string): Promise<boolean> { return (await this.queryOne('SELECT eventId FROM applied_events WHERE eventId = ?', [id])) !== null; }
   async markEventApplied(id: string): Promise<void> { await this.run('INSERT OR IGNORE INTO applied_events VALUES (?)', [id]); }
   createPlanningClone(): { cache: SQLiteCacheManager; dispose(): void } {
     const clone = new RealCache();
@@ -51,6 +52,10 @@ export function recordingWriter() {
   return {
     lines,
     deleteStream: jest.fn(async () => undefined),
+    getDeviceId: () => 'dev',
+    listFiles: jest.fn(async (sub: string) => [...new Set(lines.map(l => l.path))].filter(p => p.startsWith(sub + '/'))),
+    readEvents: jest.fn(async (path: string) => lines.filter(l => l.path === path).map(l => l.event)),
+    appendPreparedEvents: jest.fn(async (path: string, events: Array<Record<string, unknown>>) => { for (const event of events) lines.push({ path, event }); }),
     appendEvent: jest.fn(async (path: string, data: Record<string, unknown>) => { const event = { ...data, id: 'w-' + lines.length, deviceId: 'dev', timestamp: 1 }; lines.push({ path, event }); return event; }),
     appendPreparedEvent: jest.fn(async (path: string, event: Record<string, unknown>) => { const stamped = { ...event, deviceId: 'dev', timestamp: 2 }; lines.push({ path, event: stamped }); return stamped; })
   };

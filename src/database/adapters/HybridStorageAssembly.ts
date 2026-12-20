@@ -41,6 +41,7 @@ import { MessageRepository } from '../repositories/MessageRepository';
 import { ProjectRepository } from '../repositories/ProjectRepository';
 import { TaskRepository } from '../repositories/TaskRepository';
 import { ToolOperationRepository } from '../repositories/ToolOperationRepository';
+import { TaskBoardEvents } from '../../services/task/TaskBoardEvents';
 // Import services
 import { ExportService } from '../services/ExportService';
 
@@ -135,7 +136,7 @@ export function assembleHybridStorage(options: HybridStorageAssemblyOptions): Hy
     maxSize: options.cacheMaxSize ?? 500
   });
 
-  const taskExtension = new TaskExtensionRegistry({ jsonlWriter, sqliteCache });
+  const taskExtension = new TaskExtensionRegistry({ jsonlWriter, sqliteCache, queryCache, taskBoard: TaskBoardEvents });
   // Every replayed task event (reconcile pipeline and incremental sync share this applier).
   syncCoordinator.getAppliers().task.onApplied = event => taskExtension.notifyApplied([event], 'sync');
   // Full rebuild replays everything: silence it and announce 'ready' again when done.
