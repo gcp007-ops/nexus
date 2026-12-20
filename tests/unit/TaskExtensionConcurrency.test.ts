@@ -1,5 +1,11 @@
 import { webcrypto } from 'node:crypto';
 import { setup } from '../helpers/taskExtensionServiceFixture';
+import { TaskExtensionRegistry } from '../../src/agents/taskManager/extension/TaskExtensionPoint';
+import { TaskRepository } from '../../src/database/repositories/TaskRepository';
+import { QueryCache } from '../../src/database/optimizations/QueryCache';
+import type { SQLiteCacheManager } from '../../src/database/storage/SQLiteCacheManager';
+import type { JSONLWriter } from '../../src/database/storage/JSONLWriter';
+import { RealCache, recordingWriter } from '../helpers/taskExtensionFixture';
 
 beforeAll(() => { Object.defineProperty(globalThis, 'crypto', { value: webcrypto, configurable: true }); });
 
@@ -79,4 +85,18 @@ describe('emenda 15: leitura consistente', () => {
     expect((await plan).after.tasks.map(t => t.id)).toEqual(['t', 'u']);
   });
 
+});
+
+describe('emenda 16: leitura depois do commit da autoridade', () => {
+  it('getById com QueryCache real devolve o valor novo depois de commitEvents', async () => {
+    const cache = new RealCache(); const writer = recordingWriter(); await cache.seed();
+    const queryCache = new QueryCache({ defaultTTL: 60000, maxSize: 50 });
+    const registry = new TaskExtensionRegistry({ sqliteCache: cache as unknown as SQLiteCacheManager, jsonlWriter: writer as unknown as JSONLWriter, queryCache });
+    registry.registerWriteGuard(async () => undefined);
+    const repo = new TaskRepository({ sqliteCache: cache as unknown as SQLiteCacheManager, jsonlWriter: writer as unknown as JSONLWriter, queryCache });
+    expect((await repo.getById('t'))?.title).toBe('t');
+    const { events } = await registry.planMutation({ kind: 'updateTask', workspaceId: 'w', projectId: 'p', entityId: 't', payload: { title: 'novo' }, requestId: 'r' });
+    await registry.commitEvents(events, registry.issueWriteGuardBypass());
+    expect((await repo.getById('t'))?.title).toBe('novo');
+  });
 });

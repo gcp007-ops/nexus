@@ -57,6 +57,5 @@ export function recordingWriter() {
     readEvents: jest.fn(async (path: string) => lines.filter(l => l.path === path).map(l => l.event)),
     appendPreparedEvents: jest.fn(async (path: string, events: Array<Record<string, unknown>>) => { for (const event of events) lines.push({ path, event }); }),
     appendEvent: jest.fn(async (path: string, data: Record<string, unknown>) => { const event = { ...data, id: 'w-' + lines.length, deviceId: 'dev', timestamp: 1 }; lines.push({ path, event }); return event; }),
-    appendPreparedEvent: jest.fn(async (path: string, event: Record<string, unknown>) => { const stamped = { ...event, deviceId: 'dev', timestamp: 2 }; lines.push({ path, event: stamped }); return stamped; })
   };
 }
