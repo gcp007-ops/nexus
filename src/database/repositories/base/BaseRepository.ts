@@ -28,6 +28,7 @@ import { SQLiteCacheManager } from '../../storage/SQLiteCacheManager';
 import { JSONLWriter } from '../../storage/JSONLWriter';
 import { QueryCache } from '../../optimizations/QueryCache';
 import { BaseStorageEvent } from '../../interfaces/StorageEvents';
+import { projectsTouchedByCascade, type CascadeScope } from '../../taskOwnership';
 import type { TaskWriteHooks, WriteGuardOrigin } from '../../../agents/taskManager/extension/TaskExtensionPoint';
 
 /**
@@ -279,6 +280,17 @@ export abstract class BaseRepository<T> implements IRepository<T> {
     });
     for (const event of written) this.taskWriteHooks.eventWritten(event);
     return result;
+  }
+
+  /**
+   * Guards every OTHER project a delete or reparent reaches through children, parents
+   * and dependency edges (origin 'cascade'), before anything is written.
+   */
+  protected async guardCascade(scope: CascadeScope, id: string, excludeProjectId?: string): Promise<void> {
+    if (!this.taskWriteHooks) return;
+    for (const projectId of await projectsTouchedByCascade(this.sqliteCache, scope, id, excludeProjectId)) {
+      await this.taskWriteHooks.guardProject(projectId, 'cascade');
+    }
   }
 
   /** Throws when the extension's write guard refuses writes to this project. */
