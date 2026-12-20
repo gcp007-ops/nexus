@@ -135,7 +135,7 @@ export class TaskExtensionRegistry implements NexusTaskExtensionPoint, TaskWrite
     if (rest.length > 0) {
       // Stream-only ids: no stream is known from an id, so every task stream is read.
       const files = (await this.deps.jsonlWriter.listFiles('tasks')).filter(path => path.endsWith('.jsonl'));
-      for (const id of await this.idsInStreams(files, rest)) applied.add(id);
+      for (const id of (await this.eventsInStreams(files, rest)).keys()) applied.add(id);
     }
     return eventIds.filter((id, index) => applied.has(id) && eventIds.indexOf(id) === index);
   }
@@ -145,26 +145,31 @@ export class TaskExtensionRegistry implements NexusTaskExtensionPoint, TaskWrite
     const committed: TaskEvent[] = [];
     const workspaces = new Map<string, string>();
     await this.deps.sqliteCache.transaction(async () => {
-      // Whatever the cache or the stream already holds is never written or applied twice.
+      // Whatever the cache already holds is never applied twice.
       const unique = [...new Map(events.map(event => [event.id, event])).values()];
       const applied = await this.appliedIds(unique.map(event => event.id));
       const pending = unique.filter(event => !applied.has(event.id));
       if (pending.length === 0) return;
-      for (const event of pending) workspaces.set(event.id, await this.workspaceOf(event));
-      const streams = new Set(pending.map(event => taskStreamPath(workspaces.get(event.id) as string, 'task')));
-      if (streams.size > 1) throw new Error('task_events_multiple_streams');
-      const [stream] = streams;
-      const inStream = await this.idsInStreams([stream], pending.map(event => event.id));
-      const fresh = pending.filter(event => !inStream.has(event.id));
-      const stamped = fresh.map(event => ({ ...event, deviceId: this.deps.jsonlWriter.getDeviceId(), timestamp: Date.now() }));
-      // The whole batch goes to the cache first and to the stream last, in one write:
-      // a failure on either side rolls the cache back and leaves nothing in the stream.
-      for (const event of stamped) {
-        await this.commitApplier.apply(event);
-        await this.deps.sqliteCache.markEventApplied(event.id);
+      const stream = taskStreamPath(await this.workspaceOf(pending[0]), 'task');
+      // Ids the stream already has (append worked, the cache commit did not) are applied from the
+      // stream's own copy, whose timestamp feeds the created columns, and are not appended again.
+      const inStream = await this.eventsInStreams([stream], pending.map(event => event.id));
+      const toAppend: TaskEvent[] = [];
+      // In order: a later event may resolve its workspace through a row an earlier one created.
+      for (const event of pending) {
+        const workspaceId = await this.workspaceOf(event);
+        if (taskStreamPath(workspaceId, 'task') !== stream) throw new Error('task_events_multiple_streams');
+        workspaces.set(event.id, workspaceId);
+        const existing = inStream.get(event.id);
+        const stamped = existing ?? ({ ...event, deviceId: this.deps.jsonlWriter.getDeviceId(), timestamp: Date.now() });
+        await this.commitApplier.apply(stamped);
+        await this.deps.sqliteCache.markEventApplied(stamped.id);
+        if (!existing) toAppend.push(stamped);
+        committed.push(stamped);
       }
-      await this.deps.jsonlWriter.appendPreparedEvents<TaskEvent>(stream, stamped);
-      committed.push(...stamped);
+      // The stream goes last, in one write: a failure on either side rolls the cache back
+      // and leaves nothing of the batch in the stream.
+      await this.deps.jsonlWriter.appendPreparedEvents<TaskEvent>(stream, toAppend);
     });
     if (committed.length === 0) return;
     this.deps.queryCache?.invalidateByType('task');
@@ -179,11 +184,11 @@ export class TaskExtensionRegistry implements NexusTaskExtensionPoint, TaskWrite
     return applied;
   }
 
-  private async idsInStreams(paths: string[], wanted: string[]): Promise<Set<string>> {
-    const found = new Set<string>();
+  private async eventsInStreams(paths: string[], wanted: string[]): Promise<Map<string, TaskEvent>> {
+    const found = new Map<string, TaskEvent>();
     const set = new Set(wanted);
     for (const path of paths) {
-      for (const event of await this.deps.jsonlWriter.readEvents<TaskEvent>(path)) if (set.has(event.id)) found.add(event.id);
+      for (const event of await this.deps.jsonlWriter.readEvents<TaskEvent>(path)) if (set.has(event.id)) found.set(event.id, event);
     }
     return found;
   }
