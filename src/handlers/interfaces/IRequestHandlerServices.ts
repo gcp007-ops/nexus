@@ -177,6 +177,7 @@ export interface IRequestContext {
      * PR 2) can key off who is calling without a new wire-level field.
      */
     clientName?: string;
+    connectionId?: string;
 }
 
 export interface ISchemaEnhancementService {

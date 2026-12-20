@@ -4,6 +4,7 @@ import { CONSERVATIVE_TOOL_EXECUTION_POLICY } from '../../policy/ToolExecutionPo
 import { ToolBatchExecutionService } from '../services/ToolBatchExecutionService';
 import { ToolCliNormalizer } from '../services/ToolCliNormalizer';
 import { NormalizedUseToolParams, UseToolParams, UseToolResult } from '../types';
+import { MCP_EXECUTOR_SCOPE } from '../../../types/tools/ToolRuntimeContext';
 import {
   CLI_BATCHING_RULE,
   CLI_MULTILINE_RULE,
@@ -38,7 +39,7 @@ export class UseToolTool implements ITool<UseToolParams, UseToolResult> {
     this.version = '1.0.0';
   }
 
-  async execute(params: UseToolParams): Promise<UseToolResult> {
+  async execute(params: UseToolParams & { [MCP_EXECUTOR_SCOPE]?: string }): Promise<UseToolResult> {
     // Enforce the required context contract (memory + goal) before executing.
     // Throws a recoverable steering error the model can self-correct from —
     // matching how malformed CLI flags already steer in normalizeExecutionCalls.
@@ -52,10 +53,12 @@ export class UseToolTool implements ITool<UseToolParams, UseToolResult> {
       calls: this.cliNormalizer.normalizeExecutionCalls(params),
       strategy: params.strategy
     };
+    const operationScopeId = params[MCP_EXECUTOR_SCOPE];
     return this.batchExecutionService.execute(normalizedParams, {
       operationId: params.operationId,
       operationOrigin: 'external-mcp',
       operationReplayable: Boolean(params.operationId),
+      ...(operationScopeId ? { operationScopeId } : {}),
     });
   }
 

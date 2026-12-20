@@ -461,6 +461,7 @@ export class DirectToolExecutor {
                 batchId,
                 operationId: createNativeToolOperationId(batchId, context),
                 operationOrigin: context?.operationOrigin ?? 'native-chat',
+                operationScopeId: context?.operationScopeId,
                 operationReplayable: Boolean(batchId),
                 mediaAttachment: context?.mediaAttachment,
                 conversationId: context?.conversationId,

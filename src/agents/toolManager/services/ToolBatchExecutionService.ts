@@ -1,7 +1,9 @@
 import { SubagentTool } from '../../promptManager/tools/subagent';
 import type { SubagentToolParams } from '../../promptManager/tools/subagent';
+import { CheckGeneratedArtifactTool } from '../../promptManager/tools/checkGeneratedArtifact';
 import { App } from 'obsidian';
 import { IAgent } from '../../interfaces/IAgent';
+import type { ITool } from '../../interfaces/ITool';
 import { CommonResult } from '../../../types';
 import { NormalizedUseToolParams, ToolCallParams, ToolCallResult, ToolContext, UseToolResult } from '../types';
 import { getErrorMessage } from '../../../utils/errorUtils';
@@ -14,6 +16,7 @@ import type { ToolExecutionOrigin } from '../../../types/tools/ToolOperationType
 import { acceptsToolRuntimeContext, type ToolRuntimeContext } from '../../../types/tools/ToolRuntimeContext';
 import { ToolOperationService } from './ToolOperationService';
 import { getRegisteredToolExecutionPolicy } from '../../policy/ToolExecutionPolicyCatalog';
+import { LegalDraftReadGate, matchesProtectedLegalDraft, targetsProtectedLegalDraft, type LegalDraftBatch } from './LegalDraftReadGate';
 
 /** A tool that opted into receiving its caller's runtime identity. */
 type RuntimeContextTool = {
@@ -88,6 +91,7 @@ export interface ToolBatchExecutionOptions {
   batchId?: string;
   operationId?: string;
   operationOrigin?: ToolExecutionOrigin;
+  operationScopeId?: string;
   operationReplayable?: boolean;
   conversationId?: string;
   messageId?: string;
@@ -102,6 +106,8 @@ export interface ToolBatchExecutionOptions {
  * lifecycle events without changing the underlying execution behavior.
  */
 export class ToolBatchExecutionService {
+  private readonly legalDraftGate = new LegalDraftReadGate(this.app);
+
   constructor(
     private app: App,
     private agentRegistry: Map<string, IAgent>,
@@ -144,6 +150,7 @@ export class ToolBatchExecutionService {
 
       const batchId = options.batchId || this.createBatchId();
       const operationBaseId = options.operationId || batchId;
+      const legalDraftBatch = this.legalDraftGate.beginBatch(params.context, options);
       const batchStartedEvent: ToolBatchStartedEvent = {
         batchId,
         context: params.context,
@@ -155,8 +162,8 @@ export class ToolBatchExecutionService {
       options.observer?.onBatchStarted?.(batchStartedEvent);
 
       const results = strategy === 'parallel'
-        ? await this.executeParallel(batchId, operationBaseId, params.context, params.calls, options)
-        : await this.executeSerial(batchId, operationBaseId, params.context, params.calls, options);
+        ? await this.executeParallel(batchId, operationBaseId, params.context, params.calls, options, legalDraftBatch)
+        : await this.executeSerial(batchId, operationBaseId, params.context, params.calls, options, legalDraftBatch);
 
       const success = results.every(result => result.success);
       options.observer?.onBatchCompleted?.({
@@ -165,7 +172,9 @@ export class ToolBatchExecutionService {
         success
       });
 
-      return this.formatUseToolResult(results);
+      const formatted = this.formatUseToolResult(results);
+      legalDraftBatch?.finish();
+      return formatted;
     } catch (error) {
       return {
         success: false,
@@ -179,13 +188,14 @@ export class ToolBatchExecutionService {
     operationBaseId: string,
     context: ToolContext,
     calls: ToolCallParams[],
-    options: ToolBatchExecutionOptions
+    options: ToolBatchExecutionOptions,
+    legalDraftBatch: LegalDraftBatch | undefined
   ): Promise<ToolCallResult[]> {
     const results: ToolCallResult[] = [];
 
     for (let index = 0; index < calls.length; index++) {
       const call = calls[index];
-      const result = await this.executeSingleCall(batchId, operationBaseId, context, call, index, calls.length, 'serial', options);
+      const result = await this.executeSingleCall(batchId, operationBaseId, context, call, index, calls.length, 'serial', options, legalDraftBatch);
       results.push(result);
 
       if (!result.success && !call.continueOnFailure) {
@@ -201,11 +211,12 @@ export class ToolBatchExecutionService {
     operationBaseId: string,
     context: ToolContext,
     calls: ToolCallParams[],
-    options: ToolBatchExecutionOptions
+    options: ToolBatchExecutionOptions,
+    legalDraftBatch: LegalDraftBatch | undefined
   ): Promise<ToolCallResult[]> {
     return Promise.all(
       calls.map((call, index) =>
-        this.executeSingleCall(batchId, operationBaseId, context, call, index, calls.length, 'parallel', options)
+        this.executeSingleCall(batchId, operationBaseId, context, call, index, calls.length, 'parallel', options, legalDraftBatch)
       )
     );
   }
@@ -242,7 +253,8 @@ export class ToolBatchExecutionService {
     callIndex: number,
     totalCalls: number,
     strategy: 'serial' | 'parallel',
-    options: ToolBatchExecutionOptions
+    options: ToolBatchExecutionOptions,
+    legalDraftBatch: LegalDraftBatch | undefined
   ): Promise<ToolCallResult> {
     const stepId = this.createStepId(batchId, callIndex);
     const stepEvent: ToolBatchStepEvent = {
@@ -258,37 +270,7 @@ export class ToolBatchExecutionService {
     options.observer?.onStepStarted?.(stepEvent);
 
     try {
-      const toolInstance = call.agent && call.tool
-        ? this.agentRegistry.get(call.agent)?.getTool(call.tool)
-        : undefined;
-      const executionPolicy = toolInstance
-        ? (typeof toolInstance.getExecutionPolicy === 'function'
-            ? toolInstance.getExecutionPolicy()
-            : getRegisteredToolExecutionPolicy(call.agent, call.tool))
-        : null;
-      // Read results can contain note bodies and other vault data. They are
-      // deliberately excluded from durable operation receipts; only mutations
-      // need replay/deduplication protection.
-      const result = toolInstance && executionPolicy?.effect !== 'read'
-        ? await this.operationService.execute(
-            {
-              operationId: `${operationBaseId}:${callIndex}`,
-              origin: options.operationOrigin ?? 'external-mcp',
-              replayable: options.operationReplayable ?? Boolean(options.operationId),
-              workspaceId: context.workspaceId,
-              sessionId: context.sessionId,
-              conversationId: options.conversationId,
-              messageId: options.messageId,
-              turnId: options.turnId,
-              agent: call.agent,
-              tool: call.tool,
-              params: call.params || {},
-              replayPolicy: executionPolicy?.replay
-                ?? getRegisteredToolExecutionPolicy(call.agent, call.tool).replay,
-            },
-            () => this.executeCall(context, call, options)
-          )
-        : await this.executeCall(context, call, options);
+      const result = await this.executeCall(context, call, options, `${operationBaseId}:${callIndex}`, legalDraftBatch);
       options.observer?.onStepCompleted?.({
         ...stepEvent,
         result
@@ -423,7 +405,13 @@ export class ToolBatchExecutionService {
     }
   }
 
-  private async executeCall(context: ToolContext, call: ToolCallParams, options: ToolBatchExecutionOptions): Promise<ToolCallResult> {
+  private async executeCall(
+    context: ToolContext,
+    call: ToolCallParams,
+    options: ToolBatchExecutionOptions,
+    operationId: string,
+    legalDraftBatch: LegalDraftBatch | undefined
+  ): Promise<ToolCallResult> {
     const { agent: agentName, tool: toolSlug } = call;
 
     const callWithAny = call as ToolCallParams & { parameters?: Record<string, unknown> };
@@ -471,6 +459,58 @@ export class ToolBatchExecutionService {
       };
     }
 
+    const executionPolicy = typeof toolInstance.getExecutionPolicy === 'function'
+      ? toolInstance.getExecutionPolicy()
+      : getRegisteredToolExecutionPolicy(agentName, toolSlug);
+    const protectedWrite = legalDraftBatch && executionPolicy.effect !== 'read'
+      && (targetsProtectedLegalDraft(agentName, toolSlug, params)
+        || (toolInstance instanceof CheckGeneratedArtifactTool && typeof params.jobId === 'string'
+          && matchesProtectedLegalDraft(await toolInstance.getOutputPath(params.jobId))));
+    const denied = (error: string): ToolCallResult => ({
+      agent: agentName, tool: toolSlug, params, success: false, error,
+    });
+    if (protectedWrite) {
+      // A denied call consumes no operation ID and can be retried after reading.
+      const error = await legalDraftBatch.checkWrite();
+      if (error) return denied(error);
+    }
+
+    const dispatch = async (): Promise<ToolCallResult> => {
+      // Receipt lookup/claim can await storage. Check validity again immediately before dispatch.
+      if (protectedWrite) {
+        const error = await legalDraftBatch.checkWrite();
+        if (error) return denied(error);
+      }
+      return this.dispatchTool(context, agentName, toolSlug, params, toolInstance, options, legalDraftBatch);
+    };
+
+    // Keep note reads out of durable operation receipts.
+    if (executionPolicy.effect === 'read') return dispatch();
+    return this.operationService.execute({
+      operationId,
+      origin: options.operationOrigin ?? 'external-mcp',
+      replayable: options.operationReplayable ?? Boolean(options.operationId),
+      workspaceId: context.workspaceId,
+      sessionId: context.sessionId,
+      conversationId: options.conversationId,
+      messageId: options.messageId,
+      turnId: options.turnId,
+      agent: agentName,
+      tool: toolSlug,
+      params: call.params || {},
+      replayPolicy: executionPolicy.replay,
+    }, dispatch);
+  }
+
+  private async dispatchTool(
+    context: ToolContext,
+    agentName: string,
+    toolSlug: string,
+    params: Record<string, unknown>,
+    toolInstance: ITool,
+    options: ToolBatchExecutionOptions,
+    legalDraftBatch: LegalDraftBatch | undefined
+  ): Promise<ToolCallResult> {
     try {
       const runtimeContext: ToolRuntimeContext = {
         conversationId: options.conversationId || '',
@@ -486,6 +526,10 @@ export class ToolBatchExecutionService {
         : acceptsToolRuntimeContext(toolInstance)
           ? await (toolInstance as unknown as RuntimeContextTool).execute(params || {}, runtimeContext)
           : await toolInstance.execute(params || {}) as CommonResult;
+
+      if (agentName === 'contentManager' && toolSlug === 'read') {
+        await legalDraftBatch?.recordRead(params, toolResult);
+      }
 
       const result: ToolCallResult = {
         agent: agentName,
