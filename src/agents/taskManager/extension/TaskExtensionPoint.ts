@@ -254,12 +254,14 @@ export class TaskExtensionRegistry implements NexusTaskExtensionPoint, TaskWrite
     }
   }
 
-  /** Full rebuild replays every stream: silence 'sync' and announce 'ready' again at the end. */
+  /** Full rebuild replays every stream: silence 'sync' and announce 'closing' at the start and 'ready' at the end. */
   async duringRebuild<T>(fn: () => Promise<T>): Promise<T> {
+    const announce = this.rebuildDepth === 0 && this.lastLifecycle === 'ready';
     this.rebuildDepth++;
+    if (announce) this.emitLifecycle('closing');
     try { return await fn(); } finally {
       this.rebuildDepth--;
-      if (this.rebuildDepth === 0 && this.lastLifecycle === 'ready') this.emitLifecycle('ready');
+      if (this.rebuildDepth === 0 && (announce || this.lastLifecycle === 'ready')) this.emitLifecycle('ready');
     }
   }
 
