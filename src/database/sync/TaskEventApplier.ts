@@ -74,6 +74,8 @@ function normalizeUnlinkedNotePath(
 
 export class TaskEventApplier {
   private sqliteCache: ISQLiteCacheManager;
+  /** Optional observer called after each applied event (reconcile pipeline and incremental sync). */
+  onApplied?: (event: TaskEvent) => void;
 
   constructor(sqliteCache: ISQLiteCacheManager) {
     this.sqliteCache = sqliteCache;
@@ -115,6 +117,7 @@ export class TaskEventApplier {
         await this.applyNoteUnlinked(event);
         break;
     }
+    this.onApplied?.(event);
   }
 
   private async applyProjectCreated(event: ProjectCreatedEvent): Promise<void> {

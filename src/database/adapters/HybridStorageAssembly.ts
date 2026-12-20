@@ -23,6 +23,7 @@ import { JSONLWriter } from '../storage/JSONLWriter';
 import { SQLiteCacheManager } from '../storage/SQLiteCacheManager';
 import { SyncCoordinator } from '../sync/SyncCoordinator';
 import { QueryCache } from '../optimizations/QueryCache';
+import { TaskExtensionRegistry } from '../../agents/taskManager/extension/TaskExtensionPoint';
 import { PluginScopedStorageCoordinator } from '../migration/PluginScopedStorageCoordinator';
 import { resolvePluginStorageRoot, resolveActivePluginFolderName } from '../storage/PluginStoragePathResolver';
 import { createCacheBlobStore, computeIdbKey } from '../storage/CacheBlobStoreFactory';
@@ -76,6 +77,7 @@ export interface HybridStorageAssembly {
   sqliteCache: SQLiteCacheManager;
   syncCoordinator: SyncCoordinator;
   queryCache: QueryCache;
+  taskExtension: TaskExtensionRegistry;
   workspaceRepo: WorkspaceRepository;
   sessionRepo: SessionRepository;
   stateRepo: StateRepository;
@@ -133,12 +135,20 @@ export function assembleHybridStorage(options: HybridStorageAssemblyOptions): Hy
     maxSize: options.cacheMaxSize ?? 500
   });
 
+  const taskExtension = new TaskExtensionRegistry({ jsonlWriter, sqliteCache });
+  // Every replayed task event (reconcile pipeline and incremental sync share this applier).
+  syncCoordinator.getAppliers().task.onApplied = event => taskExtension.notifyApplied([event], 'sync');
+  // Full rebuild replays everything: silence it and announce 'ready' again when done.
+  const fullRebuild = syncCoordinator.fullRebuild.bind(syncCoordinator);
+  syncCoordinator.fullRebuild = (...args: Parameters<SyncCoordinator['fullRebuild']>) => taskExtension.duringRebuild(() => fullRebuild(...args));
+
   // Create repository dependencies
   const deps: RepositoryDependencies = {
     jsonlWriter,
     sqliteCache,
     queryCache,
-    markWrittenTaskEvent: eventId => sqliteCache.markEventApplied(eventId)
+    markWrittenTaskEvent: eventId => sqliteCache.markEventApplied(eventId),
+    taskWriteHooks: taskExtension
   };
 
   // Initialize all repositories
@@ -170,6 +180,7 @@ export function assembleHybridStorage(options: HybridStorageAssemblyOptions): Hy
     sqliteCache,
     syncCoordinator,
     queryCache,
+    taskExtension,
     workspaceRepo,
     sessionRepo,
     stateRepo,
