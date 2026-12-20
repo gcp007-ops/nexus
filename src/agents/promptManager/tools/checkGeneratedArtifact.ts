@@ -39,6 +39,11 @@ export class CheckGeneratedArtifactTool extends BaseTool<CheckGeneratedArtifactP
     });
   }
 
+  async getOutputPath(jobId: string): Promise<string | undefined> {
+    const job = await this.jobStore.get(jobId);
+    return job?.outputPath;
+  }
+
   async execute(params: CheckGeneratedArtifactParams): Promise<CommonResult> {
     try {
       const job = await this.jobStore.get(params.jobId);
