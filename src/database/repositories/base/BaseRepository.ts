@@ -28,6 +28,7 @@ import { SQLiteCacheManager } from '../../storage/SQLiteCacheManager';
 import { JSONLWriter } from '../../storage/JSONLWriter';
 import { QueryCache } from '../../optimizations/QueryCache';
 import { BaseStorageEvent } from '../../interfaces/StorageEvents';
+import type { TaskWriteHooks, WriteGuardOrigin } from '../../../agents/taskManager/extension/TaskExtensionPoint';
 
 /**
  * Valid entity types for type-specific cache invalidation
@@ -50,6 +51,9 @@ export interface RepositoryDependencies {
 
   /** Marks a just-written task event as applied so reconcile does not replay it. */
   markWrittenTaskEvent?: (eventId: string) => Promise<void>;
+
+  /** Extension hooks (guard + local-applied notice). Absent in planning clones and tests. */
+  taskWriteHooks?: TaskWriteHooks;
 }
 
 export interface DatabaseRow {
@@ -68,6 +72,8 @@ export abstract class BaseRepository<T> implements IRepository<T> {
   protected readonly jsonlWriter: JSONLWriter;
   protected readonly queryCache: QueryCache;
   protected readonly markWrittenTaskEvent?: (eventId: string) => Promise<void>;
+  protected readonly taskWriteHooks?: TaskWriteHooks;
+  private pendingTaskEvents: BaseStorageEvent[] | null = null;
 
   /**
    * SQLite table name (must be overridden by subclasses)
@@ -91,6 +97,7 @@ export abstract class BaseRepository<T> implements IRepository<T> {
     this.jsonlWriter = deps.jsonlWriter;
     this.queryCache = deps.queryCache;
     this.markWrittenTaskEvent = deps.markWrittenTaskEvent;
+    this.taskWriteHooks = deps.taskWriteHooks;
   }
 
   // ============================================================================
@@ -158,8 +165,9 @@ export abstract class BaseRepository<T> implements IRepository<T> {
   ): Promise<E> {
     try {
       const event = await this.jsonlWriter.appendEvent<E>(path, eventData);
-      if (this.markWrittenTaskEvent && path.startsWith('tasks/')) {
-        await this.markWrittenTaskEvent(event.id);
+      if (path.startsWith('tasks/')) {
+        if (this.markWrittenTaskEvent) await this.markWrittenTaskEvent(event.id);
+        this.pendingTaskEvents?.push(event);
       }
       return event;
     } catch (error) {
@@ -263,7 +271,19 @@ export abstract class BaseRepository<T> implements IRepository<T> {
    * @returns Result of the function
    */
   protected async transaction<R>(fn: () => Promise<R>): Promise<R> {
-    return this.sqliteCache.transaction(fn);
+    if (!this.taskWriteHooks) return this.sqliteCache.transaction(fn);
+    const written: BaseStorageEvent[] = [];
+    const result = await this.sqliteCache.transaction(async () => {
+      this.pendingTaskEvents = written;
+      try { return await fn(); } finally { this.pendingTaskEvents = null; }
+    });
+    for (const event of written) this.taskWriteHooks.eventWritten(event);
+    return result;
+  }
+
+  /** Throws when the extension's write guard refuses writes to this project. */
+  protected async guardTaskProject(projectId: string, origin: WriteGuardOrigin = 'service'): Promise<void> {
+    if (this.taskWriteHooks) await this.taskWriteHooks.guardProject(projectId, origin);
   }
 
   /**

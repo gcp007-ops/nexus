@@ -122,6 +122,8 @@ export class TaskRepository
     const tagsJson = data.tags ? JSON.stringify(data.tags) : null;
     const metadataJson = data.metadata ? JSON.stringify(data.metadata) : null;
 
+    await this.guardTaskProject(data.projectId);
+
     try {
       await this.transaction(async () => {
         // 1. Write event to JSONL
@@ -188,6 +190,8 @@ export class TaskRepository
       if (!existing) {
         throw new Error(`Task not found: ${id}`);
       }
+      await this.guardTaskProject(existing.projectId);
+      if (data.projectId && data.projectId !== existing.projectId) await this.guardTaskProject(data.projectId);
 
       const hasFieldUpdate = data.title !== undefined
         || data.description !== undefined
@@ -282,6 +286,7 @@ export class TaskRepository
       if (!existing) {
         throw new Error(`Task not found: ${id}`);
       }
+      await this.guardTaskProject(existing.projectId);
 
       await this.transaction(async () => {
         // 1. Write event to JSONL
@@ -474,6 +479,7 @@ export class TaskRepository
     try {
       const task = await this.getById(taskId);
       if (!task) throw new Error(`Task not found: ${taskId}`);
+      await this.guardTaskProject(task.projectId);
 
       const now = Date.now();
 
@@ -507,6 +513,7 @@ export class TaskRepository
     try {
       const task = await this.getById(taskId);
       if (!task) throw new Error(`Task not found: ${taskId}`);
+      await this.guardTaskProject(task.projectId);
 
       await this.transaction(async () => {
         // 1. Write event to JSONL
@@ -562,6 +569,7 @@ export class TaskRepository
     try {
       const task = await this.getById(taskId);
       if (!task) throw new Error(`Task not found: ${taskId}`);
+      await this.guardTaskProject(task.projectId);
 
       const now = Date.now();
 
@@ -596,6 +604,7 @@ export class TaskRepository
     try {
       const task = await this.getById(taskId);
       if (!task) throw new Error(`Task not found: ${taskId}`);
+      await this.guardTaskProject(task.projectId);
 
       await this.transaction(async () => {
         // 1. Write event to JSONL

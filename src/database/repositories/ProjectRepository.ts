@@ -153,6 +153,7 @@ export class ProjectRepository
       if (!existing) {
         throw new Error(`Project not found: ${id}`);
       }
+      await this.guardTaskProject(id);
 
       const hasFieldUpdate = data.name !== undefined
         || data.description !== undefined
@@ -254,6 +255,7 @@ export class ProjectRepository
       if (!existing) {
         throw new Error(`Project not found: ${id}`);
       }
+      await this.guardTaskProject(id);
 
       await this.transaction(async () => {
         // 1. Write event to JSONL

@@ -309,6 +309,12 @@ export class WorkspaceRepository
    */
   async delete(id: string): Promise<void> {
     try {
+      // 0. Refuse before any effect when the extension guards one of the workspace's projects.
+      if (this.taskWriteHooks) {
+        const owned = await this.sqliteCache.query<{ id: string }>('SELECT id FROM projects WHERE workspaceId = ?', [id]);
+        for (const project of owned) await this.guardTaskProject(project.id, 'cascade');
+      }
+
       // 1. Tombstone, so a stream we fail to remove still cancels itself out.
       //
       // Minted with the REMOVAL guard, not `this.jsonlPath` (the write guard):
