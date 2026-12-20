@@ -486,9 +486,9 @@ export class TaskService {
    */
   async updateTaskCompound(params: TaskUpdateMutation): Promise<void> {
     await this.ensureQueryReady();
-    const task = await this.resolveTask(params.taskId);
-    if (!task) throw new Error('Task "' + params.taskId + '" not found');
-    const { taskId: _ignored, requestId, addDependencies, removeDependencies, addNoteLinks, removeNoteLinks, ...fields } = params;
+    const { taskId, requestId, addDependencies, removeDependencies, addNoteLinks, removeNoteLinks, ...fields } = params;
+    const task = await this.resolveTask(taskId);
+    if (!task) throw new Error('Task "' + taskId + '" not found');
     if (await this.offer('updateTask', task.workspaceId, task.projectId, task.id, { ...fields, addDependencies, removeDependencies, addNoteLinks, removeNoteLinks, taskId: task.id }, requestId)) return;
     const hasFieldUpdates = Object.values(fields).some(value => value !== undefined);
     this.compoundDepth++;
