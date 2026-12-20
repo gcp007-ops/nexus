@@ -55,7 +55,8 @@ class CaptureWriter {
 }
 
 export async function planOnClone(live: SQLiteCacheManager, intent: TaskMutationIntent): Promise<{ events: TaskEvent[]; after: ProjectSnapshot }> {
-  const clone = live.createPlanningClone();
+  // The copy is taken with no transaction open; planning runs on the clone, outside the lock.
+  const clone = await live.exclusive(() => Promise.resolve(live.createPlanningClone()));
   try {
     const writer = new CaptureWriter();
     const deps = { sqliteCache: clone.cache, jsonlWriter: writer as unknown as JSONLWriter, queryCache: new QueryCache({ defaultTTL: 0, maxSize: 1 }) };
