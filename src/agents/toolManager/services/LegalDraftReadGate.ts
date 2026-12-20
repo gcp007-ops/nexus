@@ -78,7 +78,7 @@ export class LegalDraftReadGate {
   private readonly receipts: Map<string, ReadReceipts>;
 
   constructor(private readonly app: App) {
-    this.receipts = LegalDraftReadGate.receiptsByApp.get(app) ?? new Map();
+    this.receipts = LegalDraftReadGate.receiptsByApp.get(app) ?? new Map<string, ReadReceipts>();
     LegalDraftReadGate.receiptsByApp.set(app, this.receipts);
   }
 
