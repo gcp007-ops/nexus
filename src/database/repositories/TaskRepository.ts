@@ -191,7 +191,19 @@ export class TaskRepository
         throw new Error(`Task not found: ${id}`);
       }
       await this.guardTaskProject(existing.projectId);
-      if (data.projectId && data.projectId !== existing.projectId) await this.guardTaskProject(data.projectId);
+      if (data.projectId && data.projectId !== existing.projectId) {
+        await this.guardTaskProject(data.projectId);
+        // The task leaves its project: children and edges that stay behind change those projects too.
+        await this.guardCascade('task', id, existing.projectId);
+      }
+      if (data.parentTaskId !== undefined && data.parentTaskId !== existing.parentTaskId) {
+        // Old and new parent both change their child lists, in whichever project they live.
+        for (const parentId of [existing.parentTaskId, data.parentTaskId]) {
+          if (!parentId) continue;
+          const parent = await this.sqliteCache.queryOne<{ projectId: string }>('SELECT projectId FROM tasks WHERE id = ?', [parentId]);
+          if (parent && parent.projectId !== existing.projectId) await this.guardTaskProject(parent.projectId, 'cascade');
+        }
+      }
 
       const hasFieldUpdate = data.title !== undefined
         || data.description !== undefined
@@ -287,6 +299,7 @@ export class TaskRepository
         throw new Error(`Task not found: ${id}`);
       }
       await this.guardTaskProject(existing.projectId);
+      await this.guardCascade('task', id, existing.projectId);
 
       await this.transaction(async () => {
         // 1. Write event to JSONL

@@ -313,6 +313,8 @@ export class WorkspaceRepository
       if (this.taskWriteHooks) {
         const owned = await this.sqliteCache.query<{ id: string }>('SELECT id FROM projects WHERE workspaceId = ?', [id]);
         for (const project of owned) await this.guardTaskProject(project.id, 'cascade');
+        // Projects of other workspaces reached through children, parents and edges.
+        await this.guardCascade('workspace', id);
       }
 
       // 1. Tombstone, so a stream we fail to remove still cancels itself out.

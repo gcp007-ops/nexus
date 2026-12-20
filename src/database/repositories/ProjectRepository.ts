@@ -256,6 +256,7 @@ export class ProjectRepository
         throw new Error(`Project not found: ${id}`);
       }
       await this.guardTaskProject(id);
+      await this.guardCascade('project', id, id);
 
       await this.transaction(async () => {
         // 1. Write event to JSONL
