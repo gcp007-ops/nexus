@@ -12,7 +12,7 @@ import { TaskRepository } from '../../../database/repositories/TaskRepository';
 import { generateUUID } from '../../../utils/uuid';
 import { DAGService } from '../services/DAGService';
 import { TaskService, type TaskUpdateMutation } from '../services/TaskService';
-import type { CreateTaskData, UpdateProjectData, LinkType } from '../types';
+import type { CreateTaskData, LinkType } from '../types';
 import type { ProjectSnapshot, TaskMutationIntent } from './TaskExtensionPoint';
 
 type Reader = Pick<SQLiteCacheManager, 'query' | 'queryOne'>;
@@ -60,7 +60,7 @@ export async function planOnClone(live: SQLiteCacheManager, intent: TaskMutation
       case 'updateTask': await service.updateTaskCompound({ ...(p as unknown as TaskUpdateMutation), taskId: entityId }); break;
       case 'moveTask': await service.moveTask(entityId, { projectId: p.projectId as string | undefined, parentTaskId: p.parentTaskId as string | null | undefined }); break;
       case 'deleteTask': await service.deleteTask(entityId); break;
-      case 'updateProject': await service.updateProject(intent.projectId, p as UpdateProjectData); break;
+      case 'updateProject': await service.updateProject(intent.projectId, p); break;
       case 'archiveProject': await service.archiveProject(intent.projectId); break;
       case 'deleteProject': await service.deleteProject(intent.projectId); break;
       case 'linkNote': await service.linkNote(entityId, String(p.notePath), (p.linkType as LinkType | undefined) ?? 'reference'); break;
