@@ -94,4 +94,24 @@ describe('JSONLWriter', () => {
       expect.objectContaining({ id: 'legacy-evt' })
     ]);
   });
+  it('appendPreparedEvent keeps the planned id and writes a repeated id only once', async () => {
+    const { app, adapter } = createMockApp({ withLocalStorage: true });
+    const vaultEventStore = new VaultEventStore({
+      app,
+      resolution: { resolvedPath: 'Assistant data', dataPath: 'Assistant data/data', maxShardBytes: 4096 }
+    });
+    const writer = new JSONLWriter({ app, basePath: '.nexus', readBasePaths: ['.nexus'], vaultEventStore });
+    const planned = { id: 'planned-1', type: 'project_created', deviceId: 'planning', timestamp: 1, data: { id: 'p-1', workspaceId: 'ws-1', name: 'P' } };
+
+    const first = await writer.appendPreparedEvent('tasks/tasks_ws-1.jsonl', planned as never);
+    const writesAfterFirst = adapter.write.mock.calls.length + adapter.append.mock.calls.length;
+    const second = await writer.appendPreparedEvent('tasks/tasks_ws-1.jsonl', planned as never);
+
+    expect(first.id).toBe('planned-1');
+    expect(first.deviceId).not.toBe('planning');
+    expect(second).toEqual(first);
+    expect(adapter.write.mock.calls.length + adapter.append.mock.calls.length).toBe(writesAfterFirst);
+    expect((await writer.readEvents('tasks/tasks_ws-1.jsonl')).filter(e => (e as { id: string }).id === 'planned-1')).toHaveLength(1);
+  });
+
 });
