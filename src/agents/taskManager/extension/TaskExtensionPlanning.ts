@@ -79,6 +79,6 @@ export async function planOnClone(live: SQLiteCacheManager, intent: TaskMutation
     }
     return { events: writer.events, after: await readSnapshot(clone.cache, intent.projectId) };
   } finally {
-    clone.dispose();
+    await clone.dispose();
   }
 }

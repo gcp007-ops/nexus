@@ -71,6 +71,12 @@ export interface SQLiteCacheManagerOptions {
   blobStore?: CacheBlobStore;
 }
 
+/** Disposable planning copy of the cache (nexus-task-extension). */
+export interface PlanningClone {
+  cache: SQLiteCacheManager;
+  dispose(): Promise<void> | void;
+}
+
 export interface QueryResult<T> {
   items: T[];
   totalCount?: number;
@@ -706,8 +712,42 @@ export class SQLiteCacheManager implements IStorageBackend, ISQLiteCacheManager 
   }
 
   /** Isolated, disposable clone for business-rule planning. The clone has no
-   * autosave/blob-store/event-store and cannot mutate the live connection. */
-  createPlanningClone(): { cache: SQLiteCacheManager; dispose(): void } {
+   * autosave/blob-store/event-store and cannot mutate the live connection.
+   * On desktop the cache lives in the worker, so the clone is made and kept
+   * there; elsewhere it is an in-memory copy of the main-thread handle. */
+  createPlanningClone(): Promise<PlanningClone> {
+    if (this.desktop) return this.createDesktopPlanningClone(this.desktop);
+    try {
+      return Promise.resolve(this.createMemoryPlanningClone());
+    } catch (error) {
+      return Promise.reject(error instanceof Error ? error : new Error(String(error)));
+    }
+  }
+
+  private async createDesktopPlanningClone(desktop: DesktopCacheClient): Promise<PlanningClone> {
+    const clone = await desktop.call<number>({ op: 'cloneOpen' });
+    const coordinator = new SQLiteTransactionCoordinator();
+    // Plain calls, not desktopWrite: clone writes must not mark the live cache dirty.
+    const exec = (sql: string): Promise<void> => desktop.call<void>({ op: 'exec', sql, clone });
+    const facade = {
+      query: <T>(sql: string, params?: QueryParams): Promise<T[]> => desktop.call<T[]>({ op: 'query', sql, params, clone }),
+      queryOne: <T>(sql: string, params?: QueryParams): Promise<T | null> => desktop.call<T | null>({ op: 'queryOne', sql, params, clone }),
+      run: (sql: string, params?: QueryParams): Promise<RunResult> => desktop.call<RunResult>({ op: 'run', sql, params, clone }),
+      transaction: <T>(fn: () => Promise<T>): Promise<T> => coordinator.run(
+        () => exec('BEGIN'), () => exec('COMMIT'), () => exec('ROLLBACK'), fn)
+    };
+    let disposed = false;
+    return {
+      cache: facade as unknown as SQLiteCacheManager,
+      dispose: async () => {
+        if (disposed) return;
+        disposed = true;
+        await desktop.call<void>({ op: 'cloneClose', clone });
+      }
+    };
+  }
+
+  private createMemoryPlanningClone(): PlanningClone {
     const module = this.getSqlite3OrThrow();
     const db = this.bridge.deserializeDatabase(module, new Uint8Array(this.bridge.exportDatabase(module, this.getDbOrThrow())));
     const bridge = this.bridge;

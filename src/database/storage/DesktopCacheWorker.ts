@@ -7,6 +7,7 @@ import { SchemaMigrator } from '../schema/SchemaMigrator';
 import { IndexedDBCacheBlobStore } from './IndexedDBCacheBlobStore';
 import { DatabaseAdapter } from './SQLiteMigrationAdapter';
 import { SCHEMA_SQL } from '../schema/schema';
+import { PlanningCloneRegistry } from './PlanningCloneRegistry';
 
 interface Pool {
   OpfsSAHPoolDb: new (name: string, mode: string) => SQLiteDatabaseHandle;
@@ -17,6 +18,7 @@ interface Pool {
 }
 
 const bridge = new SQLiteWasmBridge();
+const clones = new PlanningCloneRegistry(bridge);
 const filename = '/cache.db';
 let sqlite: SQLiteWasmModule;
 let db: SQLiteDatabaseHandle;
@@ -116,6 +118,11 @@ async function open(request: Extract<DesktopCacheRequest, { op: 'open' }>): Prom
   return { size: bytes, needsRebuild };
 }
 
+/** The live cache, or the planning clone the statement is addressed to. */
+function target(request: { clone?: number }): SQLiteDatabaseHandle {
+  return request.clone === undefined ? db : clones.get(request.clone);
+}
+
 async function execute(request: DesktopCacheRequest): Promise<unknown> {
   switch (request.op) {
     case 'open': return open(request);
@@ -124,11 +131,14 @@ async function execute(request: DesktopCacheRequest): Promise<unknown> {
       await store.markFileSaved(bytes);
       return bytes;
     }
-    case 'exec': return bridge.exec(db, request.sql);
-    case 'run': return bridge.run(db, sqlite, request.sql, request.params);
-    case 'query': return bridge.query(db, request.sql, request.params);
-    case 'queryOne': return bridge.queryOne(db, request.sql, request.params);
+    case 'exec': return bridge.exec(target(request), request.sql);
+    case 'run': return bridge.run(target(request), sqlite, request.sql, request.params);
+    case 'query': return bridge.query(target(request), request.sql, request.params);
+    case 'queryOne': return bridge.queryOne(target(request), request.sql, request.params);
+    case 'cloneOpen': return clones.open(sqlite, db);
+    case 'cloneClose': return clones.close(request.clone);
     case 'close':
+      clones.closeAll();
       bridge.close(db);
       pool.pauseVfs();
       releaseLock?.();
