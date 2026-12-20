@@ -85,14 +85,27 @@ export class TaskBoardEditCoordinator {
       .map(tag => tag.trim())
       .filter(Boolean);
 
-    await taskService.updateTask(originalTask.id, {
+    const originalLinks = new Map<string, LinkType>(
+      originalTask.noteLinks.map(link => [link.notePath, link.linkType || 'reference'])
+    );
+    const updatedPaths = new Map<string, LinkType>(
+      updatedTask.noteLinks.filter(link => link.notePath.trim()).map(link => [link.notePath.trim(), link.linkType || 'reference'])
+    );
+    // A retyped path goes in both lists: updateTaskCompound removes before it adds.
+    const removeNoteLinks = [...originalLinks.keys()].filter(path => updatedPaths.get(path) !== originalLinks.get(path));
+    const addNoteLinks = [...updatedPaths].filter(([path, linkType]) => originalLinks.get(path) !== linkType).map(([notePath, linkType]) => ({ notePath, linkType }));
+
+    await taskService.updateTaskCompound({
+      taskId: originalTask.id,
       title: updatedTask.title.trim(),
       description: updatedTask.description.trim() || undefined,
       status: updatedTask.status,
       priority: updatedTask.priorityExplicit || updatedTask.priority !== originalTask.priority ? updatedTask.priority : undefined,
       dueDate: this.deps.fromDateInputValue(updatedTask.dueDate),
       assignee: updatedTask.assignee.trim() || undefined,
-      tags: normalizedTags.length > 0 ? normalizedTags : undefined
+      tags: normalizedTags.length > 0 ? normalizedTags : undefined,
+      addNoteLinks: addNoteLinks.length > 0 ? addNoteLinks : undefined,
+      removeNoteLinks: removeNoteLinks.length > 0 ? removeNoteLinks : undefined
     });
 
     const projectChanged = updatedTask.projectId !== originalTask.projectId;
@@ -102,34 +115,6 @@ export class TaskBoardEditCoordinator {
         projectId: projectChanged ? updatedTask.projectId : undefined,
         parentTaskId: parentChanged ? (updatedTask.parentTaskId || null) : undefined
       });
-    }
-
-    const originalLinks = new Map<string, LinkType>(
-      originalTask.noteLinks.map(link => [link.notePath, link.linkType || 'reference'])
-    );
-    const updatedLinks = updatedTask.noteLinks.filter(link => link.notePath.trim());
-    const updatedPaths = new Map<string, LinkType>(
-      updatedLinks.map(link => [link.notePath.trim(), link.linkType || 'reference'])
-    );
-
-    try {
-      for (const path of originalLinks.keys()) {
-        if (!updatedPaths.has(path)) {
-          await taskService.unlinkNote(originalTask.id, path);
-        }
-      }
-      for (const [path, linkType] of updatedPaths) {
-        const before = originalLinks.get(path);
-        if (before === linkType) continue;
-        if (before !== undefined) {
-          await taskService.unlinkNote(originalTask.id, path);
-        }
-        await taskService.linkNote(originalTask.id, path, linkType);
-      }
-    } catch (error) {
-      await this.deps.reloadBoard();
-      this.deps.renderBoard();
-      throw new Error('Task fields were saved, but note links were only partly updated: ' + (error instanceof Error ? error.message : String(error)));
     }
 
     await this.deps.reloadBoard();

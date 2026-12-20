@@ -159,7 +159,7 @@ describe('TaskBoardEditCoordinator', () => {
 
   it('saves task changes, moves the task, and syncs linked notes', async () => {
     const taskService = {
-      updateTask: jest.fn().mockResolvedValue(undefined),
+      updateTaskCompound: jest.fn().mockResolvedValue(undefined),
       moveTask: jest.fn().mockResolvedValue(undefined),
       unlinkNote: jest.fn().mockResolvedValue(undefined),
       linkNote: jest.fn().mockResolvedValue(undefined)
@@ -209,28 +209,29 @@ describe('TaskBoardEditCoordinator', () => {
       ]
     });
 
-    expect(taskService.updateTask).toHaveBeenCalledWith('task-1', {
+    expect(taskService.updateTaskCompound).toHaveBeenCalledWith({
+      taskId: 'task-1',
       title: 'Updated task',
       description: 'Refined description',
       status: 'done',
       priority: 'high',
       dueDate: 1712707200000,
       assignee: 'Alex',
-      tags: ['alpha', 'beta', 'gamma']
+      tags: ['alpha', 'beta', 'gamma'],
+      addNoteLinks: [{ notePath: 'Notes/Add.md', linkType: 'embed' }],
+      removeNoteLinks: ['Notes/Remove.md']
     });
     expect(taskService.moveTask).toHaveBeenCalledWith('task-1', {
       projectId: 'proj-2',
       parentTaskId: 'parent-new'
     });
-    expect(taskService.unlinkNote).toHaveBeenCalledWith('task-1', 'Notes/Remove.md');
-    expect(taskService.linkNote).toHaveBeenCalledWith('task-1', 'Notes/Add.md', 'embed');
     expect(reloadBoard).toHaveBeenCalledTimes(1);
     expect(renderBoard).toHaveBeenCalledTimes(1);
     expect(Notice).toHaveBeenCalledWith('Task saved');
   });
   it('omits an untouched priority so the update delta stays real', async () => {
     const taskService = {
-      updateTask: jest.fn().mockResolvedValue(undefined),
+      updateTaskCompound: jest.fn().mockResolvedValue(undefined),
       moveTask: jest.fn().mockResolvedValue(undefined),
       unlinkNote: jest.fn().mockResolvedValue(undefined),
       linkNote: jest.fn().mockResolvedValue(undefined)
@@ -253,12 +254,12 @@ describe('TaskBoardEditCoordinator', () => {
       id: 'task-1', workspaceId: 'ws-1', projectId: 'proj-1', title: 'Task one', description: '',
       status: 'todo', priority: 'medium', dueDate: '', assignee: '', tags: '', parentTaskId: '', noteLinks: []
     } as never);
-    expect(taskService.updateTask.mock.calls[0][1].priority).toBeUndefined();
+    expect(taskService.updateTaskCompound.mock.calls[0][0].priority).toBeUndefined();
   });
 
   it('relinks a note whose link type changed', async () => {
     const taskService = {
-      updateTask: jest.fn().mockResolvedValue(undefined),
+      updateTaskCompound: jest.fn().mockResolvedValue(undefined),
       moveTask: jest.fn().mockResolvedValue(undefined),
       unlinkNote: jest.fn().mockResolvedValue(undefined),
       linkNote: jest.fn().mockResolvedValue(undefined)
@@ -282,8 +283,10 @@ describe('TaskBoardEditCoordinator', () => {
       priority: 'medium', dueDate: '', assignee: '', tags: '', parentTaskId: '',
       noteLinks: [createLink({ notePath: 'Notes/A.md', linkType: 'embed' })]
     } as never);
-    expect(taskService.unlinkNote).toHaveBeenCalledWith('task-1', 'Notes/A.md');
-    expect(taskService.linkNote).toHaveBeenCalledWith('task-1', 'Notes/A.md', 'embed');
+    expect(taskService.updateTaskCompound).toHaveBeenCalledWith(expect.objectContaining({
+      removeNoteLinks: ['Notes/A.md'],
+      addNoteLinks: [{ notePath: 'Notes/A.md', linkType: 'embed' }]
+    }));
   });
 
 });

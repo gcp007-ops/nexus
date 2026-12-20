@@ -18,6 +18,7 @@ import { MoveTaskTool } from '../../src/agents/taskManager/tools/tasks/moveTask'
 import { QueryTasksTool } from '../../src/agents/taskManager/tools/tasks/queryTasks';
 import { LinkNoteTool } from '../../src/agents/taskManager/tools/links/linkNote';
 import { TaskService } from '../../src/agents/taskManager/services/TaskService';
+import { DAGService } from '../../src/agents/taskManager/services/DAGService';
 import type {
   DependencyTree,
   QueryTasksParameters,
@@ -38,6 +39,7 @@ function createMockTaskService(): jest.Mocked<TaskService> {
     createTask: jest.fn(),
     listTasks: jest.fn(),
     updateTask: jest.fn(),
+    updateTaskCompound: jest.fn(),
     moveTask: jest.fn(),
     addDependency: jest.fn(),
     removeDependency: jest.fn(),
@@ -503,7 +505,7 @@ describe('TaskManager Tools', () => {
     });
 
     it('should update task fields', async () => {
-      mockService.updateTask.mockResolvedValue();
+      mockService.updateTaskCompound.mockResolvedValue();
 
       const result = await tool.execute({
         ...baseParams,
@@ -513,7 +515,8 @@ describe('TaskManager Tools', () => {
       });
 
       expect(result.success).toBe(true);
-      expect(mockService.updateTask).toHaveBeenCalledWith('task-1', expect.objectContaining({
+      expect(mockService.updateTaskCompound).toHaveBeenCalledWith(expect.objectContaining({
+        taskId: 'task-1',
         title: 'Updated',
         status: 'in_progress'
       }));
@@ -534,37 +537,8 @@ describe('TaskManager Tools', () => {
       expect(label).toBe('Updating task T-12345678');
     });
 
-    it('should add dependencies', async () => {
-      mockService.addDependency.mockResolvedValue();
-
-      const result = await tool.execute({
-        ...baseParams,
-        taskId: 'task-1',
-        addDependencies: ['dep-1', 'dep-2']
-      });
-
-      expect(result.success).toBe(true);
-      expect(mockService.addDependency).toHaveBeenCalledTimes(2);
-      expect(mockService.addDependency).toHaveBeenCalledWith('task-1', 'dep-1');
-      expect(mockService.addDependency).toHaveBeenCalledWith('task-1', 'dep-2');
-    });
-
-    it('should remove dependencies', async () => {
-      mockService.removeDependency.mockResolvedValue();
-
-      const result = await tool.execute({
-        ...baseParams,
-        taskId: 'task-1',
-        removeDependencies: ['dep-1']
-      });
-
-      expect(result.success).toBe(true);
-      expect(mockService.removeDependency).toHaveBeenCalledWith('task-1', 'dep-1');
-    });
-
-    it('should handle both add and remove dependencies', async () => {
-      mockService.addDependency.mockResolvedValue();
-      mockService.removeDependency.mockResolvedValue();
+    it('should send dependency changes in the same compound call', async () => {
+      mockService.updateTaskCompound.mockResolvedValue();
 
       const result = await tool.execute({
         ...baseParams,
@@ -574,12 +548,15 @@ describe('TaskManager Tools', () => {
       });
 
       expect(result.success).toBe(true);
-      expect(mockService.addDependency).toHaveBeenCalledWith('task-1', 'new-dep');
-      expect(mockService.removeDependency).toHaveBeenCalledWith('task-1', 'old-dep');
+      expect(mockService.updateTaskCompound).toHaveBeenCalledTimes(1);
+      expect(mockService.updateTaskCompound).toHaveBeenCalledWith(expect.objectContaining({
+        addDependencies: ['new-dep'],
+        removeDependencies: ['old-dep']
+      }));
     });
 
     it('should handle dependency error', async () => {
-      mockService.addDependency.mockRejectedValue(new Error('cycle detected'));
+      mockService.updateTaskCompound.mockRejectedValue(new Error('cycle detected'));
 
       const result = await tool.execute({
         ...baseParams,
@@ -591,8 +568,24 @@ describe('TaskManager Tools', () => {
       expect(result.error).toContain('cycle');
     });
 
+    it('hands the tool the interceptor error message untouched', async () => {
+      const intercept = jest.fn().mockRejectedValue(new Error('quarantined'));
+      const taskRepo = { getById: jest.fn().mockResolvedValue({ id: 'task-1', projectId: 'proj-1', workspaceId: 'ws-1', status: 'todo' }) };
+      const real = new TaskService(
+        {} as never, taskRepo as never, new DAGService(), undefined, undefined, undefined,
+        { hasInterceptors: () => true, intercept } as never
+      );
+      const realTool = new UpdateTaskTool(real);
+
+      const result = await realTool.execute({ ...baseParams, taskId: 'task-1', status: 'done' });
+
+      expect(intercept).toHaveBeenCalledTimes(1);
+      expect(result.success).toBe(false);
+      expect(result.error).toContain('quarantined');
+    });
+
     it('forwards metadata-only operations and documents them in the schema', async () => {
-      mockService.updateTask.mockResolvedValue();
+      mockService.updateTaskCompound.mockResolvedValue();
 
       await tool.execute({
         ...baseParams,
@@ -600,7 +593,8 @@ describe('TaskManager Tools', () => {
         removeMetadataKeys: ['stale']
       });
 
-      expect(mockService.updateTask).toHaveBeenCalledWith('task-1', expect.objectContaining({
+      expect(mockService.updateTaskCompound).toHaveBeenCalledWith(expect.objectContaining({
+        taskId: 'task-1',
         removeMetadataKeys: ['stale']
       }));
       const properties = tool.getParameterSchema().properties as Record<string, Record<string, unknown>>;
