@@ -28,6 +28,7 @@ import { IStorageAdapter, QueryOptions, ImportOptions } from '../interfaces/ISto
 import { JSONLWriter } from '../storage/JSONLWriter';
 import { SQLiteCacheManager } from '../storage/SQLiteCacheManager';
 import { SyncCoordinator } from '../sync/SyncCoordinator';
+import type { TaskExtensionRegistry } from '../../agents/taskManager/extension/TaskExtensionPoint';
 import { JsonlVaultWatcher, ModifiedStream } from '../sync/JsonlVaultWatcher';
 import { ReconcilePipeline } from '../sync/ReconcilePipeline';
 import { QueryCache } from '../optimizations/QueryCache';
@@ -171,6 +172,8 @@ export class HybridStorageAdapter implements IStorageAdapter {
   private projectRepo!: ProjectRepository;
   private taskRepo!: TaskRepository;
   private toolOperationRepo!: ToolOperationRepository;
+  /** Generic task extension point (nexus-task-extension/v1). */
+  readonly taskExtension: TaskExtensionRegistry;
 
   // Services
   private exportService!: ExportService;
@@ -204,6 +207,7 @@ export class HybridStorageAdapter implements IStorageAdapter {
     this.messageRepo = assembly.messageRepo;
     this.projectRepo = assembly.projectRepo;
     this.taskRepo = assembly.taskRepo;
+    this.taskExtension = assembly.taskExtension;
     this.toolOperationRepo = assembly.toolOperationRepo;
     this.exportService = assembly.exportService;
   }
@@ -337,6 +341,7 @@ export class HybridStorageAdapter implements IStorageAdapter {
       // Sync (or external tools). When something changes, reconcile SQLite
       // and emit `external-sync` so open views can refresh.
       if (!this.closing) this.startJsonlVaultWatcher();
+      if (!this.closing) this.taskExtension.emitLifecycle('ready');
     } catch (error) {
       console.error('[HybridStorageAdapter] Initialization failed:', error);
       throw error;
@@ -708,6 +713,7 @@ export class HybridStorageAdapter implements IStorageAdapter {
 
   private async performClose(): Promise<void> {
     if (!this.initLifecycle.hasStarted()) return;
+    this.taskExtension.emitLifecycle('closing');
 
     // initialize(false) returns before SQLite is open. Closing must wait for
     // that existing work, otherwise it can start autosave after this unload.
