@@ -726,6 +726,10 @@ export class SQLiteCacheManager implements IStorageBackend, ISQLiteCacheManager 
 
   private async createDesktopPlanningClone(desktop: DesktopCacheClient): Promise<PlanningClone> {
     const clone = await desktop.call<number>({ op: 'cloneOpen' });
+    if (typeof clone !== 'number' || !Number.isInteger(clone)) {
+      // Statements without a valid clone id would be routed to the live cache.
+      throw new Error('Desktop worker returned an invalid planning clone id');
+    }
     const coordinator = new SQLiteTransactionCoordinator();
     // Plain calls, not desktopWrite: clone writes must not mark the live cache dirty.
     const exec = (sql: string): Promise<void> => desktop.call<void>({ op: 'exec', sql, clone });

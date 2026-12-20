@@ -38,6 +38,21 @@ describe('PlanningCloneRegistry (desktop worker side)', () => {
     expect(bridge.close).not.toHaveBeenCalledWith(live);
   });
 
+  it('routes to the live handle only when the request has no clone field', () => {
+    const registry = new PlanningCloneRegistry(fakeBridge() as never);
+    const live = { name: 'live' } as unknown as SQLiteDatabaseHandle;
+    const id = registry.open({} as SQLiteWasmModule, live);
+    expect(registry.route({}, live)).toBe(live);
+    expect(registry.route({ clone: id }, live)).not.toBe(live);
+  });
+
+  it.each([undefined, null, NaN, 1.5, '1', 999])('refuses a present but invalid or unknown clone (%p) instead of using the live handle', (bad) => {
+    const registry = new PlanningCloneRegistry(fakeBridge() as never);
+    const live = { name: 'live' } as unknown as SQLiteDatabaseHandle;
+    registry.open({} as SQLiteWasmModule, live);
+    expect(() => registry.route({ clone: bad }, live)).toThrow();
+  });
+
   it('closeAll frees every clone and never the live handle', () => {
     const bridge = fakeBridge();
     const registry = new PlanningCloneRegistry(bridge as never);

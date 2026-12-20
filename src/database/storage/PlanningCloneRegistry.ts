@@ -31,6 +31,19 @@ export class PlanningCloneRegistry {
     return clone;
   }
 
+  /**
+   * The database a statement is addressed to: the live one only when the
+   * request carries no `clone` field at all. A present but invalid or unknown
+   * `clone` (undefined, NaN, string, closed id) throws instead of falling
+   * back to the live cache.
+   */
+  route(request: { clone?: unknown }, live: SQLiteDatabaseHandle): SQLiteDatabaseHandle {
+    if (!Object.prototype.hasOwnProperty.call(request, 'clone')) return live;
+    const id = request.clone;
+    if (typeof id !== 'number' || !Number.isInteger(id)) throw new Error('Invalid planning clone id');
+    return this.get(id);
+  }
+
   close(id: number): void {
     const clone = this.clones.get(id);
     this.clones.delete(id);
