@@ -1494,4 +1494,61 @@ describe('TaskService', () => {
       expect(result.tasks.recentlyCompleted).toEqual([]);
     });
   });
+
+  describe('extension interceptor', () => {
+    it('receives the whole compound update delta once and skips the legacy writes', async () => {
+      const projectRepo = createMockProjectRepo();
+      const taskRepo = createMockTaskRepo();
+      taskRepo.getById.mockResolvedValue({ id: 'task-1', projectId: 'proj-1', workspaceId: 'ws-1', status: 'todo' } as never);
+      const intercept = jest.fn().mockResolvedValue({ handled: true, entityId: 'task-1' });
+      const extension = { hasInterceptors: () => true, intercept } as never;
+      const service = new TaskService(projectRepo, taskRepo, new DAGService(), undefined, undefined, undefined, extension);
+      await service.updateTaskCompound({ taskId: 'task-1', status: 'done', addDependencies: ['task-2'], addNoteLinks: [{ notePath: 'N.md' }], removeNoteLinks: ['O.md'] });
+      expect(intercept).toHaveBeenCalledTimes(1);
+      expect(intercept.mock.calls[0][0]).toEqual(expect.objectContaining({
+        kind: 'updateTask', workspaceId: 'ws-1', projectId: 'proj-1', entityId: 'task-1',
+        payload: expect.objectContaining({ status: 'done', addDependencies: ['task-2'], addNoteLinks: [{ notePath: 'N.md' }], removeNoteLinks: ['O.md'] })
+      }));
+      expect(taskRepo.update).not.toHaveBeenCalled();
+      expect(taskRepo.addDependency).not.toHaveBeenCalled();
+      expect(taskRepo.addNoteLink).not.toHaveBeenCalled();
+    });
+
+    it('unhandled compound runs the legacy sequence without re-offering each step', async () => {
+      const projectRepo = createMockProjectRepo();
+      const taskRepo = createMockTaskRepo();
+      taskRepo.getById.mockResolvedValue({ id: 'task-1', projectId: 'proj-1', workspaceId: 'ws-1', status: 'todo' } as never);
+      const intercept = jest.fn().mockResolvedValue({ handled: false });
+      const service = new TaskService(projectRepo, taskRepo, new DAGService(), undefined, undefined, undefined, { hasInterceptors: () => true, intercept } as never);
+      await service.updateTaskCompound({ taskId: 'task-1', title: 'Novo', removeNoteLinks: ['O.md'] });
+      expect(intercept).toHaveBeenCalledTimes(1);
+      expect(taskRepo.update).toHaveBeenCalled();
+      expect(taskRepo.removeNoteLink).toHaveBeenCalledWith('task-1', 'O.md');
+    });
+
+    it('hands the caller-supplied requestId to the interceptor and propagates its error untouched', async () => {
+      const projectRepo = createMockProjectRepo();
+      const taskRepo = createMockTaskRepo();
+      taskRepo.getById.mockResolvedValue({ id: 'task-1', projectId: 'proj-1', workspaceId: 'ws-1', status: 'todo' } as never);
+      const intercept = jest.fn().mockRejectedValue(new Error('quarantined'));
+      const service = new TaskService(projectRepo, taskRepo, new DAGService(), undefined, undefined, undefined, { hasInterceptors: () => true, intercept } as never);
+      await expect(service.updateTaskCompound({ taskId: 'task-1', status: 'done', requestId: 'req-fixed' })).rejects.toThrow('quarantined');
+      expect(intercept.mock.calls[0][0].requestId).toBe('req-fixed');
+      expect(intercept.mock.calls[0][0].payload).not.toHaveProperty('requestId');
+      expect(taskRepo.update).not.toHaveBeenCalled();
+    });
+
+    it('mints a requestId when the caller supplies none, and accepts one on single mutations', async () => {
+      const projectRepo = createMockProjectRepo();
+      const taskRepo = createMockTaskRepo();
+      taskRepo.getById.mockResolvedValue({ id: 'task-1', projectId: 'proj-1', workspaceId: 'ws-1', status: 'todo' } as never);
+      const intercept = jest.fn().mockResolvedValue({ handled: true, entityId: 'task-1' });
+      const service = new TaskService(projectRepo, taskRepo, new DAGService(), undefined, undefined, undefined, { hasInterceptors: () => true, intercept } as never);
+      await service.deleteTask('task-1');
+      await service.deleteTask('task-1', 'req-own');
+      expect(typeof intercept.mock.calls[0][0].requestId).toBe('string');
+      expect(intercept.mock.calls[0][0].requestId.length).toBeGreaterThan(0);
+      expect(intercept.mock.calls[1][0].requestId).toBe('req-own');
+    });
+  });
 });

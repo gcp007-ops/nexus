@@ -1,0 +1,82 @@
+import { webcrypto } from 'node:crypto';
+import { TaskExtensionRegistry } from '../../src/agents/taskManager/extension/TaskExtensionPoint';
+import type { SQLiteCacheManager } from '../../src/database/storage/SQLiteCacheManager';
+import type { JSONLWriter } from '../../src/database/storage/JSONLWriter';
+import { RealCache, recordingWriter } from '../helpers/taskExtensionFixture';
+
+beforeAll(() => { Object.defineProperty(globalThis, 'crypto', { value: webcrypto, configurable: true }); });
+
+function setup() {
+  const cache = new RealCache();
+  const writer = recordingWriter();
+  const registry = new TaskExtensionRegistry({ sqliteCache: cache as unknown as SQLiteCacheManager, jsonlWriter: writer as unknown as JSONLWriter });
+  return { cache, writer, registry };
+}
+
+describe('TaskExtensionRegistry', () => {
+  it('planMutation does not alter the live cache', async () => {
+    const { cache, writer, registry } = setup();
+    await cache.seed();
+    const before = cache.dump();
+    const plan = await registry.planMutation({ kind: 'updateTask', workspaceId: 'w', projectId: 'p', entityId: 't', payload: { status: 'done', addDependencies: ['u'] }, requestId: 'r1' });
+    expect(cache.dump()).toBe(before);
+    expect(writer.lines).toHaveLength(0);
+    expect(plan.events.map(e => e.type)).toEqual(['task_updated', 'task_dependency_added']);
+    expect(plan.after.tasks.find(t => t.id === 't')?.status).toBe('done');
+    expect(plan.after.dependencies).toEqual([expect.objectContaining({ taskId: 't', dependsOnTaskId: 'u' })]);
+  });
+
+  it('commitEvents with a bypass skips interceptors, writes JSONL and keeps planned ids', async () => {
+    const { cache, writer, registry } = setup();
+    await cache.seed();
+    const interceptor = jest.fn().mockResolvedValue({ handled: true, entityId: 'x' });
+    registry.registerMutationInterceptor(interceptor);
+    registry.registerWriteGuard(async () => { throw new Error('guarded'); });
+    const observed: string[] = [];
+    registry.onTaskEventsApplied((events, origin) => observed.push(origin + ':' + events.map(e => e.id).join(',')));
+    const plan = await registry.planMutation({ kind: 'updateTask', workspaceId: 'w', projectId: 'p', entityId: 't', payload: { title: 'novo' }, requestId: 'r2' });
+    await registry.commitEvents(plan.events, registry.issueWriteGuardBypass());
+    expect(interceptor).not.toHaveBeenCalled();
+    expect(writer.lines.map(l => l.path)).toEqual(['tasks/tasks_w.jsonl']);
+    expect(writer.lines[0].event.id).toBe(plan.events[0].id);
+    expect((await cache.queryOne<{ title: string }>("SELECT title FROM tasks WHERE id='t'"))?.title).toBe('novo');
+    expect(await cache.queryOne("SELECT eventId FROM applied_events WHERE eventId = ?", [plan.events[0].id])).not.toBeNull();
+    expect(observed).toEqual(['local:' + plan.events[0].id]);
+  });
+
+  it('commitEvents refuses a forged token and the second guard owner', async () => {
+    const { registry } = setup();
+    registry.registerWriteGuard(async () => undefined);
+    await expect(registry.commitEvents([], { kind: 'nexus-write-guard-bypass' })).rejects.toThrow('write_guard_bypass_invalid');
+    expect(() => registry.registerWriteGuard(async () => undefined)).toThrow('write_guard_already_owned');
+  });
+
+  it('replays ready to a late lifecycle listener and silences sync during rebuild', async () => {
+    const { registry } = setup();
+    registry.emitLifecycle('ready');
+    const states: string[] = [];
+    registry.onStorageLifecycle(s => states.push(s));
+    await Promise.resolve();
+    const seen: string[] = [];
+    registry.onTaskEventsApplied((_e, origin) => seen.push(origin));
+    await registry.duringRebuild(async () => { registry.notifyApplied([{ id: 'e', type: 'task_deleted' } as never], 'sync'); });
+    expect(seen).toEqual([]);
+    expect(states).toEqual(['ready', 'ready']);
+  });
+
+  it('commitEvents is idempotent by event id: the same planned event is written once', async () => {
+    const { cache, writer, registry } = setup();
+    await cache.seed();
+    registry.registerWriteGuard(async () => undefined);
+    const observed: string[] = [];
+    registry.onTaskEventsApplied((events, origin) => observed.push(origin + ':' + events.length));
+    const plan = await registry.planMutation({ kind: 'updateTask', workspaceId: 'w', projectId: 'p', entityId: 't', payload: { title: 'uma vez' }, requestId: 'r3' });
+    const token = registry.issueWriteGuardBypass();
+    await registry.commitEvents(plan.events, token);
+    await registry.commitEvents(plan.events, token);
+    expect(writer.lines).toHaveLength(1);
+    expect(observed).toEqual(['local:1']);
+    expect((await cache.queryOne<{ title: string }>("SELECT title FROM tasks WHERE id='t'"))?.title).toBe('uma vez');
+  });
+
+});
