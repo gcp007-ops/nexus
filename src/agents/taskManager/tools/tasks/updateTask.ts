@@ -31,62 +31,23 @@ export class UpdateTaskTool extends BaseTool<UpdateTaskParameters, UpdateTaskRes
         return this.prepareResult(false, undefined, 'taskId is required');
       }
 
-      const hasMetadataRequest = params.metadata !== undefined
-        || params.metadataMode !== undefined
-        || params.removeMetadataKeys !== undefined;
-
-      // Update task fields
-      const hasFieldUpdates = params.title !== undefined
-        || params.description !== undefined
-        || params.status !== undefined
-        || params.priority !== undefined
-        || params.dueDate !== undefined
-        || params.assignee !== undefined
-        || params.tags !== undefined
-        || hasMetadataRequest;
-
-      if (hasFieldUpdates) {
-        await this.taskService.updateTask(params.taskId, {
-          title: params.title,
-          description: params.description,
-          status: params.status,
-          priority: params.priority,
-          dueDate: params.dueDate,
-          assignee: params.assignee,
-          tags: params.tags,
-          metadata: params.metadata,
-          metadataMode: params.metadataMode,
-          removeMetadataKeys: params.removeMetadataKeys
-        });
-      }
-
-      // Add dependencies
-      if (params.addDependencies && params.addDependencies.length > 0) {
-        for (const depId of params.addDependencies) {
-          await this.taskService.addDependency(params.taskId, depId);
-        }
-      }
-
-      // Remove dependencies
-      if (params.removeDependencies && params.removeDependencies.length > 0) {
-        for (const depId of params.removeDependencies) {
-          await this.taskService.removeDependency(params.taskId, depId);
-        }
-      }
-
-      // Add note links
-      if (params.addNoteLinks && params.addNoteLinks.length > 0) {
-        for (const link of params.addNoteLinks) {
-          await this.taskService.linkNote(params.taskId, link.notePath, link.linkType ?? 'reference');
-        }
-      }
-
-      // Remove note links
-      if (params.removeNoteLinks && params.removeNoteLinks.length > 0) {
-        for (const notePath of params.removeNoteLinks) {
-          await this.taskService.unlinkNote(params.taskId, notePath);
-        }
-      }
+      await this.taskService.updateTaskCompound({
+        taskId: params.taskId,
+        title: params.title,
+        description: params.description,
+        status: params.status,
+        priority: params.priority,
+        dueDate: params.dueDate,
+        assignee: params.assignee,
+        tags: params.tags,
+        metadata: params.metadata,
+        metadataMode: params.metadataMode,
+        removeMetadataKeys: params.removeMetadataKeys,
+        addDependencies: params.addDependencies,
+        removeDependencies: params.removeDependencies,
+        addNoteLinks: params.addNoteLinks,
+        removeNoteLinks: params.removeNoteLinks
+      });
 
       return { success: true };
     } catch (error) {

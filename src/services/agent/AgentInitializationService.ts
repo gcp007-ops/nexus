@@ -412,7 +412,8 @@ export class AgentInitializationService {
       dagService,
       validateWorkspace,
       TaskBoardEvents,
-      async () => typeof adapter.waitForQueryReady === 'function' ? adapter.waitForQueryReady() : adapter.isReady()
+      async () => typeof adapter.waitForQueryReady === 'function' ? adapter.waitForQueryReady() : adapter.isReady(),
+      adapter.taskExtension
     );
     const taskManagerAgent = new TaskManagerAgent(this.app, this.plugin as NexusPlugin, taskService);
 
