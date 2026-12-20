@@ -136,7 +136,11 @@ export function assembleHybridStorage(options: HybridStorageAssemblyOptions): Hy
     maxSize: options.cacheMaxSize ?? 500
   });
 
-  const taskExtension = new TaskExtensionRegistry({ jsonlWriter, sqliteCache, queryCache, taskBoard: TaskBoardEvents });
+  const taskExtension = new TaskExtensionRegistry({
+    jsonlWriter, sqliteCache, queryCache, taskBoard: TaskBoardEvents,
+    writeGuardRequired: () => app.loadLocalStorage('nexus-task-extension/guard-required/v1') !== null,
+    requestWriteGuard: () => app.workspace.trigger('nexus:task-write-guard-request'),
+  });
   // Every replayed task event (reconcile pipeline and incremental sync share this applier).
   syncCoordinator.getAppliers().task.onApplied = event => taskExtension.notifyApplied([event], 'sync');
   // Full rebuild replays everything: silence it and announce 'ready' again when done.
