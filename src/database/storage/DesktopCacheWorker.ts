@@ -119,8 +119,8 @@ async function open(request: Extract<DesktopCacheRequest, { op: 'open' }>): Prom
 }
 
 /** The live cache, or the planning clone the statement is addressed to. */
-function target(request: { clone?: number }): SQLiteDatabaseHandle {
-  return request.clone === undefined ? db : clones.get(request.clone);
+function target(request: { clone?: unknown }): SQLiteDatabaseHandle {
+  return clones.route(request, db);
 }
 
 async function execute(request: DesktopCacheRequest): Promise<unknown> {

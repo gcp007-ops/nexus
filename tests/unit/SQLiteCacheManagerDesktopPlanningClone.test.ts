@@ -100,6 +100,15 @@ describe('SQLiteCacheManager planning clone on the desktop worker', () => {
     await expect(clone.cache.query('SELECT 1')).rejects.toThrow('Planning clone is closed');
   });
 
+  it.each([undefined, null, '1', 1.5, NaN])('throws before any statement when cloneOpen returns %p', async (bad) => {
+    const worker = new FakeWorker();
+    const call = jest.spyOn(worker, 'call').mockImplementation(((request: DesktopCacheRequest) =>
+      Promise.resolve(request.op === 'cloneOpen' ? bad : undefined)) as never);
+    const manager = desktopManager(worker);
+    await expect(manager.createPlanningClone()).rejects.toThrow('invalid planning clone id');
+    expect(call.mock.calls.map(([request]) => (request as DesktopCacheRequest).op)).toEqual(['cloneOpen']);
+  });
+
   it('plans a task update on the worker clone without touching the live cache', async () => {
     const worker = new FakeWorker();
     await worker.live.seed();
