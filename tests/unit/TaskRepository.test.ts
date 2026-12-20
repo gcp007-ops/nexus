@@ -192,6 +192,43 @@ describe('TaskRepository', () => {
   // create
   // ============================================================================
 
+  describe('extension hooks', () => {
+    it('refuses a guarded project before any event is written', async () => {
+      const guardProject = jest.fn().mockRejectedValue(new Error('project guarded'));
+      const guarded = new TaskRepository({ ...deps, taskWriteHooks: { guardProject, eventWritten: jest.fn() } });
+      await expect(guarded.create({ projectId: 'proj-1', workspaceId: 'ws-1', title: 'T' })).rejects.toThrow('project guarded');
+      expect(guardProject).toHaveBeenCalledWith('proj-1', 'service');
+      expect(deps.jsonlWriter.appendEvent).not.toHaveBeenCalled();
+      expect(deps.sqliteCache.run).not.toHaveBeenCalled();
+    });
+
+    it('announces a written task event once, after the transaction commits', async () => {
+      const order: string[] = [];
+      const eventWritten = jest.fn(() => { order.push('notice'); });
+      (deps.sqliteCache.transaction as jest.Mock).mockImplementation(async (fn: () => Promise<unknown>) => {
+        const result = await fn();
+        order.push('commit');
+        return result;
+      });
+      const hooked = new TaskRepository({ ...deps, taskWriteHooks: { guardProject: jest.fn().mockResolvedValue(undefined), eventWritten } });
+      await hooked.create({ projectId: 'proj-1', workspaceId: 'ws-1', title: 'T' });
+      expect(eventWritten).toHaveBeenCalledTimes(1);
+      expect(eventWritten).toHaveBeenCalledWith(expect.objectContaining({ id: 'evt-1' }));
+      expect(order).toEqual(['commit', 'notice']);
+    });
+
+    it('does not announce anything when the transaction rolls back', async () => {
+      const eventWritten = jest.fn();
+      (deps.sqliteCache.transaction as jest.Mock).mockImplementation(async (fn: () => Promise<unknown>) => {
+        await fn();
+        throw new Error('rollback');
+      });
+      const hooked = new TaskRepository({ ...deps, taskWriteHooks: { guardProject: jest.fn().mockResolvedValue(undefined), eventWritten } });
+      await expect(hooked.create({ projectId: 'proj-1', workspaceId: 'ws-1', title: 'T' })).rejects.toThrow('rollback');
+      expect(eventWritten).not.toHaveBeenCalled();
+    });
+  });
+
   describe('create', () => {
     it('marks its own task event as applied inside the write', async () => {
       const markWrittenTaskEvent = jest.fn().mockResolvedValue(undefined);
