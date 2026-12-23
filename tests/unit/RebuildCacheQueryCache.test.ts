@@ -128,7 +128,7 @@ describe('SyncCoordinator.sync: a call that arrives mid-sync waits for the follo
         const run = ++runs;
         await new Promise<void>(resolve => releases.push(resolve));
         finished.push(run);
-        return { success: true, eventsApplied: run, eventsSkipped: 0, errors: [] };
+        return { success: true, eventsApplied: run, eventsSkipped: 0, errors: [], filesProcessed: [] };
       })
     };
     const coordinator = new SyncCoordinator(eventStore, cache as unknown as ISQLiteCacheManager);
