@@ -74,6 +74,8 @@ export class TaskExtensionRegistry implements NexusTaskExtensionPoint, TaskWrite
   private readonly lifecycle = new Set<LifecycleListener>();
   private readonly bypassTokens = new WeakSet<object>();
   private lastLifecycle: 'ready' | 'closing' | null = null;
+  private lifecycleRevision = 0;
+  private rebuildClosingRevision: number | null = null;
   private rebuildDepth = 0;
   private readonly commitApplier: TaskEventApplier;
 
@@ -262,6 +264,7 @@ export class TaskExtensionRegistry implements NexusTaskExtensionPoint, TaskWrite
   }
 
   emitLifecycle(state: 'ready' | 'closing'): void {
+    this.lifecycleRevision++;
     this.lastLifecycle = state;
     for (const fn of [...this.lifecycle]) {
       try { fn(state); } catch (error) { console.error('[TaskExtension] lifecycle listener failed:', error); }
@@ -272,10 +275,19 @@ export class TaskExtensionRegistry implements NexusTaskExtensionPoint, TaskWrite
   async duringRebuild<T>(fn: () => Promise<T>): Promise<T> {
     const announce = this.rebuildDepth === 0 && this.lastLifecycle === 'ready';
     this.rebuildDepth++;
-    if (announce) this.emitLifecycle('closing');
+    if (announce) {
+      // Reserve the revision before notifying listeners: a reentrant lifecycle
+      // event must supersede, rather than become owned by this rebuild.
+      this.rebuildClosingRevision = this.lifecycleRevision + 1;
+      this.emitLifecycle('closing');
+    }
     try { return await fn(); } finally {
       this.rebuildDepth--;
-      if (this.rebuildDepth === 0 && (announce || this.lastLifecycle === 'ready')) this.emitLifecycle('ready');
+      if (this.rebuildDepth === 0) {
+        const ownedClosing = this.rebuildClosingRevision === this.lifecycleRevision && this.lastLifecycle === 'closing';
+        this.rebuildClosingRevision = null;
+        if (ownedClosing) this.emitLifecycle('ready');
+      }
     }
   }
 

@@ -89,6 +89,49 @@ describe('TaskExtensionRegistry', () => {
     expect(states).toEqual(['closing', 'inner', 'body', 'ready']);
   });
 
+  it.each(['first', 'second'] as const)('balances overlapping rebuilds when %s finishes first', async first => {
+    const { registry } = setup(); registry.emitLifecycle('ready');
+    const states: string[] = []; registry.onStorageLifecycle(s => states.push(s)); await Promise.resolve(); states.length = 0;
+    let a!: () => void; let b!: () => void;
+    const p = registry.duringRebuild(() => new Promise<void>(resolve => { a = resolve; }));
+    const q = registry.duringRebuild(() => new Promise<void>(resolve => { b = resolve; }));
+    expect(states).toEqual(['closing']);
+    if (first === 'first') { a(); await p; b(); await q; } else { b(); await q; a(); await p; }
+    expect(states).toEqual(['closing', 'ready']);
+  });
+
+  it('does not overwrite a newer external closing during rebuild', async () => {
+    const { registry } = setup(); registry.emitLifecycle('ready');
+    const states: string[] = []; registry.onStorageLifecycle(s => states.push(s)); await Promise.resolve(); states.length = 0;
+    let done!: () => void;
+    const p = registry.duringRebuild(() => new Promise<void>(resolve => { done = resolve; }));
+    registry.emitLifecycle('closing'); done(); await p;
+    expect(states).toEqual(['closing', 'closing']);
+  });
+
+  it('keeps a reentrant closing from a lifecycle listener', async () => {
+    const { registry } = setup(); registry.emitLifecycle('ready');
+    const states: string[] = [];
+    registry.onStorageLifecycle(s => { states.push(s); if (s === 'closing' && states.length === 1) registry.emitLifecycle('closing'); });
+    await Promise.resolve(); states.length = 0;
+    await registry.duringRebuild(async () => undefined);
+    expect(states).toEqual(['closing', 'closing']);
+  });
+
+  it('does not emit ready when rebuild began while storage was closing', async () => {
+    const { registry } = setup(); registry.emitLifecycle('closing');
+    const states: string[] = []; registry.onStorageLifecycle(s => states.push(s));
+    await registry.duringRebuild(async () => undefined);
+    expect(states).toEqual([]);
+  });
+
+  it('balances a failed rebuild when its closing remains current', async () => {
+    const { registry } = setup(); registry.emitLifecycle('ready');
+    const states: string[] = []; registry.onStorageLifecycle(s => states.push(s)); await Promise.resolve(); states.length = 0;
+    await expect(registry.duringRebuild(async () => { throw Error('failure'); })).rejects.toThrow('failure');
+    expect(states).toEqual(['closing', 'ready']);
+  });
+
   it('commitEvents is idempotent by event id: the same planned event is written once', async () => {
     const { cache, writer, registry } = setup();
     await cache.seed();
