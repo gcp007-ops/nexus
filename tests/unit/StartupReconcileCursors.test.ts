@@ -306,10 +306,13 @@ describeWithSqlite('a start with nothing new', () => {
     const h = await setUp({ [PATH]: [workspace('w1'), trace('t1', 'w1', 10)] });
     const whole = lines([trace('t2', 'w1', 20)]);
     await h.adapter.append(PATH, whole.slice(0, 25));
-    await h.settledStart();
-    expect(h.traceIds()).toEqual(['t1']);
+    // Fail closed: a shard with a malformed line is refused whole, cursor untouched.
+    const refused = await h.pipeline.reconcileAll();
+    expect(refused).toMatchObject({ success: false, eventsApplied: 0 });
+    expect(refused.errors[0]).toContain('Malformed JSONL at');
+    expect(h.traceIds()).toEqual([]);
     await h.adapter.append(PATH, whole.slice(25));
-    await h.pipeline.reconcileAll();
+    expect(await h.pipeline.reconcileAll()).toMatchObject({ success: true, eventsApplied: 3 });
     expect(h.traceIds()).toEqual(['t1', 't2']);
     warn.mockRestore();
   });
@@ -318,12 +321,14 @@ describeWithSqlite('a start with nothing new', () => {
     const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
     const h = await setUp({ [PATH]: [workspace('w1'), trace('t1', 'w1', 10), trace('t2', 'w1', 20)] });
     h.failing.add('t1');
-    expect(await h.pipeline.reconcileAll()).toMatchObject({ success: false, eventsApplied: 2 });
+    expect(await h.pipeline.reconcileAll()).toMatchObject({ success: false, eventsApplied: 1 });
+    // Fail closed: nothing after the failed event is applied out of order.
+    expect(h.traceIds()).toEqual([]);
     expect(warn).toHaveBeenCalledWith(expect.stringContaining(PATH));
 
     h.failing.clear();
     // Pre-fix: the cursor had moved past t1, so it was never tried again.
-    expect(await h.pipeline.reconcileAll()).toMatchObject({ success: true, eventsApplied: 1 });
+    expect(await h.pipeline.reconcileAll()).toMatchObject({ success: true, eventsApplied: 2 });
     expect(h.traceIds()).toEqual(['t1', 't2']);
     expect(await h.pipeline.reconcileAll()).toMatchObject({ shardsFastPathed: 1 });
     warn.mockRestore();
@@ -347,7 +352,7 @@ describeWithSqlite('a start with nothing new', () => {
     expect(h.traceIds()).toHaveLength(shards);
   });
 
-  it('survives a shard that disappears between the listing and the read', async () => {
+  it('reports a shard that disappears between the listing and the read, then recovers', async () => {
     const h = await setUp({
       [shardPath('ws_w1', 1)]: [workspace('w1'), trace('t1', 'w1', 1)],
       [shardPath('ws_w1', 2)]: [trace('t2', 'w1', 2)]
@@ -358,7 +363,11 @@ describeWithSqlite('a start with nothing new', () => {
       if (path === shardPath('ws_w1', 2)) await h.adapter.remove(path).catch(() => undefined);
       return result;
     });
-    expect(await h.pipeline.reconcileAll()).toMatchObject({ success: true, eventsApplied: 2 });
+    const failed = await h.pipeline.reconcileAll();
+    expect(failed.success).toBe(false);
+    expect(failed.errors[0]).toContain('Shard disappeared before read:');
+    expect(h.traceIds()).toEqual(['t1']);
+    expect(await h.pipeline.reconcileAll()).toMatchObject({ success: true });
     expect(h.traceIds()).toEqual(['t1']);
   });
 });
