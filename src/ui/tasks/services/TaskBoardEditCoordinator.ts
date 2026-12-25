@@ -104,22 +104,32 @@ export class TaskBoardEditCoordinator {
       });
     }
 
-    const originalPaths = new Set(originalTask.noteLinks.map(link => link.notePath));
+    const originalLinks = new Map<string, LinkType>(
+      originalTask.noteLinks.map(link => [link.notePath, link.linkType || 'reference'])
+    );
     const updatedLinks = updatedTask.noteLinks.filter(link => link.notePath.trim());
     const updatedPaths = new Map<string, LinkType>(
       updatedLinks.map(link => [link.notePath.trim(), link.linkType || 'reference'])
     );
 
-    for (const path of originalPaths) {
-      if (!updatedPaths.has(path)) {
-        await taskService.unlinkNote(originalTask.id, path);
+    try {
+      for (const path of originalLinks.keys()) {
+        if (!updatedPaths.has(path)) {
+          await taskService.unlinkNote(originalTask.id, path);
+        }
       }
-    }
-
-    for (const [path, linkType] of updatedPaths) {
-      if (!originalPaths.has(path)) {
+      for (const [path, linkType] of updatedPaths) {
+        const before = originalLinks.get(path);
+        if (before === linkType) continue;
+        if (before !== undefined) {
+          await taskService.unlinkNote(originalTask.id, path);
+        }
         await taskService.linkNote(originalTask.id, path, linkType);
       }
+    } catch (error) {
+      await this.deps.reloadBoard();
+      this.deps.renderBoard();
+      throw new Error('Task fields were saved, but note links were only partly updated: ' + (error instanceof Error ? error.message : String(error)));
     }
 
     await this.deps.reloadBoard();
