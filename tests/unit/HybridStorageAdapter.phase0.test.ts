@@ -99,6 +99,7 @@ describe('HybridStorageAdapter (Phase 0 characterization)', () => {
         fullRebuild: jest.fn().mockResolvedValue(successfulSyncResult)
       };
       (adapter as unknown as { queryCache: unknown }).queryCache = { clear: jest.fn() };
+      (adapter as unknown as { stateRepo: unknown }).stateRepo = { clearContentCache: jest.fn() };
       return adapter;
     }
 
@@ -210,6 +211,7 @@ describe('HybridStorageAdapter (Phase 0 characterization)', () => {
         reconcileStream: jest.fn().mockResolvedValue(undefined)
       };
       adapter.queryCache = { clear: jest.fn() };
+      (adapter as unknown as { stateRepo: unknown }).stateRepo = { clearContentCache: jest.fn() };
       // Instance properties shadow the private prototype methods so the
       // post-sync reconcilers are observable without a full repo stack.
       adapter.reconcileMissingWorkspaces = jest.fn().mockResolvedValue(0);
@@ -372,6 +374,7 @@ describe('HybridStorageAdapter (Phase 0 characterization)', () => {
       };
       adapter.sqliteCache = { getSyncStateStore: jest.fn().mockReturnValue({}) };
       adapter.queryCache = { clear: jest.fn() };
+      (adapter as unknown as { stateRepo: unknown }).stateRepo = { clearContentCache: jest.fn() };
       adapter.reconcilePipeline = null;
       return adapter;
     }
@@ -498,6 +501,7 @@ describe('HybridStorageAdapter (Phase 0 characterization)', () => {
       adapter.jsonlVaultWatcher = { stop: jest.fn() };
       adapter.jsonlWriter = { setBeforeWriteHook: jest.fn() };
       adapter.queryCache = { clear: jest.fn() };
+      (adapter as unknown as { stateRepo: unknown }).stateRepo = { clearContentCache: jest.fn() };
       adapter.sqliteCache = { close: jest.fn().mockResolvedValue(undefined) };
       return adapter;
     }

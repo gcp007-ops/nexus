@@ -45,6 +45,8 @@ export interface StorageMaintenanceDeps {
   getSqliteCache(): SQLiteCacheManager;
   getSyncCoordinator(): SyncCoordinator;
   getQueryCache(): QueryCache;
+  /** Drops StateRepository's in-memory state bodies; see `invalidateReadCaches`. */
+  clearStateContentCache(): void;
   getCacheBlobStore(): CacheBlobStore;
   getInitLifecycle(): InitLifecycleController;
   getReconciliationCoordinator(): ReconciliationCoordinator;
@@ -98,6 +100,16 @@ export class StorageMaintenanceService {
   private readonly externalEvents = new Events();
 
   constructor(private readonly deps: StorageMaintenanceDeps) {}
+
+  /**
+   * Invalidate every in-memory answer that predates a rebuild, a sync or an
+   * external JSONL change: the shared query cache, and the state bodies
+   * StateRepository keeps outside it (which no TTL ever expires).
+   */
+  private invalidateReadCaches(): void {
+    this.deps.getQueryCache().clear();
+    this.deps.clearStateContentCache();
+  }
 
   /**
    * Wipe the cache backend and rebuild SQLite from the JSONL source of truth.
@@ -163,7 +175,7 @@ export class StorageMaintenanceService {
         // database this rebuild threw away (`getWorkspace` answered with the
         // pre-rebuild workspace until its TTL ran out or the plugin reloaded).
         // Cleared on failure too: the database was wiped either way.
-        this.deps.getQueryCache().clear();
+        this.invalidateReadCaches();
         // Clear on both success and failure so a follow-up rebuild can
         // re-run; the original error (if any) still rejects this promise.
         try { await this.afterCacheRebuild?.(); }
@@ -277,7 +289,7 @@ export class StorageMaintenanceService {
           await this.deps.getSyncCoordinator().reconcileStream(m.category, m.streamId);
         }
         await this.runMissingEntityReconcilers();
-        this.deps.getQueryCache().clear();
+        this.invalidateReadCaches();
         result = {
           success: true,
           eventsApplied: 0,
@@ -328,8 +340,8 @@ export class StorageMaintenanceService {
         console.error('[HybridStorageAdapter] Post-sync reconciliation failed:', reconcileError);
       }
 
-      // Invalidate all query cache on sync
-      this.deps.getQueryCache().clear();
+      // Invalidate everything read before the sync
+      this.invalidateReadCaches();
 
       return result;
 

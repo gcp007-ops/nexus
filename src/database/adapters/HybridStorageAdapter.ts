@@ -216,6 +216,7 @@ export class HybridStorageAdapter implements IStorageAdapter {
         getSqliteCache: () => this.sqliteCache,
         getSyncCoordinator: () => this.syncCoordinator,
         getQueryCache: () => this.queryCache,
+        clearStateContentCache: () => this.stateRepo.clearContentCache(),
         getCacheBlobStore: () => this.cacheBlobStore,
         getInitLifecycle: () => this.initLifecycle,
         getReconciliationCoordinator: () => this.reconciliationCoordinator,

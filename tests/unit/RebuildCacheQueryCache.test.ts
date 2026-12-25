@@ -106,7 +106,8 @@ describeWithSqlite('rebuildCache clears the repository query cache', () => {
       getSqliteCache: () => cache,
       getCacheBlobStore: () => ({ remove: async () => undefined }),
       getSyncCoordinator: () => coordinator,
-      getQueryCache: () => queryCache
+      getQueryCache: () => queryCache,
+      clearStateContentCache: () => undefined
     } as unknown as StorageMaintenanceDeps);
 
     await maintenance.rebuildCache();

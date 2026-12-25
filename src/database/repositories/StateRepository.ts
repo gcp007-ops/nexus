@@ -273,6 +273,20 @@ export class StateRepository
     return row ? this.rowToEntity(row) : null;
   }
 
+  /**
+   * Drop every cached state body.
+   *
+   * The content cache is otherwise invalidated only by this repository's own
+   * writes. Events another device appended to the workspace JSONL are applied
+   * to SQLite by reconcile/sync without passing through here, so whoever
+   * applied them has to call this — or `getStateData` keeps answering with
+   * the body it read before the sync (e.g. `metadata.isArchived` from before
+   * the other device archived the state).
+   */
+  clearContentCache(): void {
+    this.stateContentCache.clear();
+  }
+
   async getStateData(id: string): Promise<StateData | null> {
     // Check content cache first
     if (this.stateContentCache.has(id)) {

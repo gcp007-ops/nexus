@@ -59,6 +59,7 @@ function makeMaintenance(rebuildSucceeds: boolean) {
     getCacheBlobStore: () => cacheBlobStore,
     getSyncCoordinator: () => syncCoordinator,
     getQueryCache: () => ({ clear: () => undefined }),
+    clearStateContentCache: () => undefined,
     getInitLifecycle: () => ({ isInitialized: () => true })
   } as unknown as StorageMaintenanceDeps;
 
